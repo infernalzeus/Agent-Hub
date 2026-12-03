@@ -21,10 +21,27 @@ import atexit
 _WORKER: dict = {"proc": None, "lock": None, "last": 0.0, "seq": 0, "reaper": None}
 
 
+def _own_python() -> "str | None":
+    """The Hub's own Python (or its managed Kokoro runtime) when Kokoro was installed there from Settings."""
+    import importlib.util
+    import sys
+    from .. import runtime as RT
+    managed = RT.python_for("kokoro")
+    if managed.is_file() and str(managed) != sys.executable:
+        return str(managed)
+    try:
+        return sys.executable if importlib.util.find_spec("kokoro") else None
+    except (ImportError, ValueError):
+        return None
+
+
 def _python() -> "str | None":
     env = os.environ.get("AGENTHUB_KOKORO_PYTHON")
     if env and Path(env).is_file():
         return env
+    own = _own_python()
+    if own:
+        return own
     for name in ("python3.11", "python3.12", "python3.10"):
         w = shutil.which(name)
         if w:
@@ -33,8 +50,17 @@ def _python() -> "str | None":
     return str(wa) if wa.is_file() else None
 
 
+def _hf_home() -> Path:
+    """The Hub's own model folder when Kokoro was installed from Settings, else the shared cache it was found in before."""
+    from .setup_actions import kokoro_home
+    own = kokoro_home()
+    if (own / "hub" / "models--hexgrad--Kokoro-82M").is_dir():
+        return own
+    return Path(os.environ.get("HF_HOME") or (Path(os.environ.get("USERPROFILE") or Path.home()) / ".cache" / "huggingface"))
+
+
 def _snapshot() -> "Path | None":
-    root = Path(os.environ.get("HF_HOME") or (Path(os.environ.get("USERPROFILE") or Path.home()) / ".cache" / "huggingface")) / "hub" / "models--hexgrad--Kokoro-82M" / "snapshots"
+    root = _hf_home() / "hub" / "models--hexgrad--Kokoro-82M" / "snapshots"
     if not root.is_dir():
         return None
     for snap in sorted(root.iterdir()):
@@ -68,7 +94,7 @@ async def _start() -> None:
     if not py:
         raise RuntimeError("no Python with Kokoro was found")
     worker = Path(__file__).resolve().parent.parent.parent / "packaging" / "kokoro_worker.py"
-    env = {**os.environ, "HF_HUB_OFFLINE": "1", "KMP_DUPLICATE_LIB_OK": "TRUE", "PYTHONUTF8": "1"}
+    env = {**os.environ, "HF_HUB_OFFLINE": "1", "KMP_DUPLICATE_LIB_OK": "TRUE", "PYTHONUTF8": "1", "HF_HOME": str(_hf_home())}
     proc = await asyncio.create_subprocess_exec(py, str(worker), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env)
     head = await asyncio.wait_for(proc.stdout.readline(), timeout=60)          # {"ready": true} once the libraries are loaded
     if b"ready" not in head:

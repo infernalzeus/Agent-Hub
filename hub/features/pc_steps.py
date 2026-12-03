@@ -276,7 +276,7 @@ def plan_reply(text: str) -> "dict | None":
 
 def pc_ready() -> str:
     """"" when PC control can be used, else why not."""
-    win = next((x for x in MCP.servers() if x["name"] == "windows"), None)
+    win = MCP.pc_server()
     if not win or not win["installed"]:
         return "PC control is not installed."
     if not win["enabled"]:

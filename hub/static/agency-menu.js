@@ -185,10 +185,22 @@ document.addEventListener('click',e=>{
 });
 
 function agPaintModels(){
+ agPaintChat();
  const all=$('agency-all-model');if(all){all.innerHTML=agModelChoices().map(m=>`<option value="${esc(m.id)}" ${m.id===AG_POLICY.policy?'selected':''}>${esc(m.name||m.id)}</option>`).join('');all.value=AG_POLICY.policy||'auto';}
  const resolved=$('agency-resolved');if(resolved)resolved.textContent='Currently: '+(AG_POLICY.resolved||DATA.workspace_model||'default');
  document.querySelectorAll('[data-agent-model]').forEach(select=>{const p=DATA.personas.find(p=>p.name===select.dataset.agentModel);if(!p)return;const o=p.settings?.model||{},box=select.closest('.ag-model');select.innerHTML=agAgentOptions(p);box.querySelector('[data-model-source]').textContent=o.source==='override'?'Own model':o.source==='persona'?'Persona model':'Follows all agents';box.querySelector('[data-model-source]').classList.toggle('own',o.source==='override'||o.source==='persona');box.querySelector('[data-model-reset]').hidden=o.source!=='override';let row=select.closest('.ag-entry').querySelector('.settings .s');if(row){row.querySelector('.v').textContent=o.value||AG_POLICY.resolved;row.querySelector('.src').textContent=o.source||'all';}});
 }
+// Chat answers by: the person's choice (same as all agents / local / free cloud / Claude Code / Codex), never fixed in code.
+let AG_CHAT=null;
+async function agPaintChat(){
+ const sel=$('agency-chat-engine');if(!sel)return;
+ try{AG_CHAT=await jget('/api/chat-engine');}catch(e){sel.closest('label').hidden=true;return;}
+ sel.innerHTML=AG_CHAT.choices.map(c=>`<option value="${esc(c.id)}">${esc(c.name)}${c.available?'':' (not installed)'}</option>`).join('');
+ sel.value=AG_CHAT.engine;const c=AG_CHAT.choices.find(x=>x.id===AG_CHAT.engine),note=$('agency-chat-note');
+ if(note&&c&&!c.available)note.innerHTML='Chosen, but '+esc(c.note)+'. <a href="/setup#models">Settings &gt; Models &amp; agents</a> shows how to install it and sign in.';
+}
+document.addEventListener('change',async e=>{if(e.target.id!=='agency-chat-engine')return;const sel=e.target,err=$('agency-model-error');err.textContent='';sel.disabled=true;
+ try{await jpost('/api/chat-engine',{engine:sel.value});await agPaintChat();}catch(x){err.textContent='Chat choice was not saved: '+x.message;if(AG_CHAT)sel.value=AG_CHAT.engine;}finally{sel.disabled=false;}});
 async function agRefreshModels(){AG_POLICY=await jget('/api/model-policy');DATA=await jget('/api/agents');agPaintModels();}
 async function agModelChange(name,value){const err=$('agency-model-error');err.textContent='';try{await jpost('/api/opencode/agents/'+encodeURIComponent(name)+'/settings',{model:value});await agRefreshModels();}catch(e){err.textContent='Model choice was not saved: '+e.message;agPaintModels();}}
 function agSetTab(tab){AG_TAB=tab==='skills'?'skills':'agents';$('agents-view').hidden=AG_TAB!=='agents';$('skl-modal').classList.toggle('open',AG_TAB==='skills');$('skl-scrim').classList.remove('open');$('tab-agents').setAttribute('aria-selected',String(AG_TAB==='agents'));$('btn-skills').setAttribute('aria-selected',String(AG_TAB==='skills'));$('btn-create').hidden=AG_TAB==='skills';history.replaceState(null,'','#'+AG_TAB);}

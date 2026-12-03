@@ -19,6 +19,8 @@ hub/local_settings.py
 **/local_settings.py
 # Machine-specific overrides for the .vbs launcher (real Tailscale hostname, PWA app id)
 Agent Hub.local.vbs
+# ...and for the macOS launcher (Agent Hub.command): PYTHON / PORT / APP_URL
+Agent Hub.local.sh
 # Generated per-machine (real repo path baked in) — see register-agenthub-protocol.reg.example
 register-agenthub-protocol.reg
 # Defensive: anything a tool marks machine-local, and stray secret files

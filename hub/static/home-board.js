@@ -7,7 +7,7 @@
   var TW = 224, PEEK = 0, EASE = 'cubic-bezier(.2,.8,.2,1)', SPRING = 'cubic-bezier(.34,1.45,.64,1)', KEY = 'agenthub:board:v2';
   var reduce = matchMedia('(prefers-reduced-motion: reduce)'), motion = window.__hubBoardMotion;
   var P = { // default sizes; positions come from grid(), heights grow to fit what is inside
-    att: { t: 'NEEDS ATTENTION', w: 380, h: 110 }, runs: { t: 'RUNS', w: 210, h: 100 }, ses: { t: 'SESSIONS', w: 320, h: 110 },
+    att: { t: 'NEEDS ATTENTION', w: 380, h: 110 }, runs: { t: 'MISSION RUNS', w: 210, h: 100 }, ses: { t: 'SESSIONS', w: 320, h: 110 },
     hlt: { t: 'HEALTH', w: 280, h: 130 }, use: { t: 'CLAUDE CODE USAGE', w: 380, h: 120 }
   };
   var ICON = { stop: 'M7 7h10v10H7z', col: 'M6 15l6-6 6 6', dup: 'M9 9h10v10H9zM5 15V5h10', out: 'M7 17 17 7M9 7h8v8', fit: 'M4 12h16M8 8l-4 4 4 4M16 8l4 4-4 4', move: 'M9 5h.01M9 12h.01M9 19h.01M15 5h.01M15 12h.01M15 19h.01', min: 'M6 12h12', foc: 'M5 9V5h4M19 9V5h-4M5 15v4h4M19 15v4h-4', x: 'M6 6l12 12M18 6 6 18' };
@@ -201,8 +201,9 @@
     function doctorPicture(){var img=document.createElement('img');img.className='hub-doctor';img.alt='The Doctor';img.src='/static/agent-icons/doctor.png';img.onerror=function(){var g=svg(SUPPORT.extra[3],2);g.classList.add('hub-doctor');if(img.parentNode)img.parentNode.replaceChild(g,img);};return img;}
     var SUPPORT = { t: 'APP', w: TW, h: 64, extra: ['support', 'Support', '/support', 'M12 4.8a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4zM5 21c0-3.9 3.1-7 7-7s7 3.1 7 7M9.2 14.3v2.4a2.3 2.3 0 0 0 4.6 0v-.6M16.3 17.2h2.4M17.5 16v2.4M10.2 3.6a2 2 0 0 1 3.6 0'] };
     defs.push(['extra:support', SUPPORT]);
-    // RUNS: what the desktop agent did, step by step, with a picture and a time for each (check it, keep the right steps as a routine, replay it with a clock)
-    defs.push(['extra:runlog', { t: 'APP', w: TW, h: 64, extra: ['runlog', 'Runs', '/runs', 'M5 4l14 8-14 8V4Z', 'RUNS', 760, 560] }]);
+    // PC TASK STEPS: what PC control did on this computer, step by step, with a picture and a time for each (check it, keep the right steps as a routine, replay it with a clock).
+    // Not the MISSION RUNS panel (agents working on your projects): its own name, its own icon (a list of steps with a picture beside each), its own subtitle.
+    defs.push(['extra:runlog', { t: 'APP', w: TW, h: 64, extra: ['runlog', 'PC tasks & routines', '/runs', 'M3 5h5v4H3zM3 15h5v4H3zM11 6h10M11 8.5h6M11 16h10M11 18.5h6', 'PC TASKS', 760, 560, 'ROUTINES · HISTORY · STEPS'] }]);
     apps.forEach(function (a) { defs.push(['app:' + a.id, { t: 'APP', w: TW, h: 64, app: a }]); });
     // a block you have not arranged yourself takes its place and height from the layout; one you moved or resized keeps what you gave it
     defs.forEach(function (d) { var sv = L[d[0]]; L[d[0]] = (sv && sv.u) ? { x: sv.x, y: sv.y, w: sv.w, h: sv.h, min: sv.min ? 1 : 0, z: sv.z, u: 1, rz: sv.rz ? 1 : 0 } : { x: 0, y: 0, w: d[1].w, h: d[1].h, min: sv && sv.min ? 1 : 0, u: 0, rz: 0 }; });
@@ -312,7 +313,7 @@
       }
       if (d.extra) {
         var ex = d.extra, xb = el('div', 'hk-app'), xg = el('div', 'gi'); xg.dataset.applet=ex[0];if(ex[0]==='support'){xg.appendChild(doctorPicture());}else{xg.appendChild(svg(ex[3], 1.8)); xg.firstChild.style.cssText = 'width:26px;height:26px;fill:none;stroke:var(--accent,#00e676);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round';}
-        var xn = el('div'); xn.appendChild(el('b', '', ex[1])); xn.appendChild(el('small', '', 'FIX THE HUB')); xb.append(xg, xn); inn.appendChild(xb);
+        var xn = el('div'); xn.appendChild(el('b', '', ex[1])); xn.appendChild(el('small', '', ex[7] || (ex[0] === 'support' ? 'FIX OR CHANGE THE HUB' : 'OPEN'))); xb.append(xg, xn); inn.appendChild(xb);
         e._name = ex[1]; e._spec = { tabs: [[ex[4] || 'SUPPORT', ex[2]]], w: ex[5] || 780, h: ex[6] || 640 }; e._open = function () { expand(id); };
       }
       if (d.app) { e._spec = { app: d.app.id, w: 780, h: 560 }; e._open = function () { expand(id); }; }
@@ -454,17 +455,20 @@
       }).catch(function () {});
     }
     window.addEventListener('message', function (e) { var u = e.data && e.data.hubWindowClose; if (!u) return; Object.keys(blocks).forEach(function (k) { if (blocks[k]._winUrl === u) closeWindow(k); }); });
-    // The bottom-left tray gets a WINDOWS button: the windows open on this PC, one press opens one as a panel.
+    // The bottom-left tray gets the SCREEN MIRROR button: the app windows open on this computer, one press shows one as a live panel.
     var winBtn = null, winList = null;
     function buildWindowsTray() {
       if (winBtn || !tray) return;
       var bt = el('button', 'hb-btn hb-tray-count'), list = fadePanel(el('div', 'hb-tray-list'));
-      bt.type = 'button'; bt.dataset.tray = 'windows'; bt.title = 'Windows of this PC: open one as a panel'; bt.setAttribute('aria-label', 'Windows of this PC'); bt.append(svg('M4 5h16v11H4zM9 20h6M12 16v4', 2));
-      list.hidden = true; list.setAttribute('role', 'dialog'); list.setAttribute('aria-label', 'Windows of this PC'); list.appendChild(el('div', 'hb-list-title', 'WINDOWS OF THIS PC'));
+      bt.type = 'button'; bt.dataset.tray = 'windows'; bt.title = 'Screen mirror: show an app\u2019s window from this computer as a live panel'; bt.setAttribute('aria-label', 'Screen mirror');
+      // a mirror: an oval glass on a stand, with a reflection line
+      bt.append(svg('M12 3c3.3 0 6 2.9 6 6.5S15.3 16 12 16s-6-2.9-6-6.5S8.7 3 12 3zM12 16v4M8.5 20h7M9.5 7.5l2.5-2', 2));
+      list.hidden = true; list.setAttribute('role', 'dialog'); list.setAttribute('aria-label', 'Screen mirror'); list.appendChild(el('div', 'hb-list-title', 'SCREEN MIRROR \u00b7 PICK A WINDOW'));
       function fill() {
         fetch('/api/windows', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
           Array.prototype.slice.call(list.querySelectorAll('button,p')).forEach(function (n) { n.remove(); });
-          if (!j.windows || !j.windows.length) { list.appendChild(el('p', 'hb-tray-empty', j.supported === false ? 'Windows can be shown on Windows only.' : 'No windows are open.')); return; }
+          if (j.why) list.appendChild(el('p', 'hb-tray-empty', j.why));
+          if (!j.windows || !j.windows.length) { if (!j.why) list.appendChild(el('p', 'hb-tray-empty', 'No windows are open.')); return; }
           j.windows.forEach(function (w) {
             var row = el('button', 'hb-btn', String(w.title).slice(0, 44) + '  (' + String(w.exe).replace(/\.exe$/i, '') + ')'); row.type = 'button';
             row.onclick = function () { list.hidden = true; bt.setAttribute('aria-expanded', 'false'); openWindow(w.title, '/mirror?id=' + w.id); }; list.appendChild(row);
@@ -1130,14 +1134,16 @@
     talkBtn.textContent='';talkBtn.classList.add('talk-btn');talkBtn.setAttribute('aria-label','Talk to the Hub');var smith=el('img');smith.src='/smith-icon.png';smith.alt='';talkBtn.appendChild(smith);
     pcBtn.textContent='';var wire=document.querySelector('#mcp-wire svg');if(wire)pcBtn.appendChild(wire.cloneNode(true));pcBtn.setAttribute('aria-label','PC control');
     if(hands){hands.button.setAttribute('aria-label','Hand control');hands.button.title='Hand control';hands.button.querySelectorAll('span').forEach(function(n){n.remove();});Array.from(hands.button.childNodes).forEach(function(n){if(n.nodeType===3)n.textContent='';});}
-    var learning=el('button','hb-btn hb-learning','R');learning.type='button';learning.hidden=true;       // experimental: hidden until it is switched on in Settings
+    var learning=el('button','hb-btn hb-learning','R');learning.type='button';       // always on the bar; the first click switches the experimental features on (learning and shadow stay off until you switch them)
     learning.title='Reinforcement learning (experimental)';learning.setAttribute('aria-label','Reinforcement learning, experimental');learning.onclick=function(){
       // Light on: this click only switches shadow mode off (so it cannot stay on by accident). Light off: it opens the panel, where the switch to turn it on lives.
       if(learning.classList.contains('lit')){fetch('/api/yard/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({shadow:false,learning:false})}).then(function(){shadowLight(false);}).catch(function(){});return;}
-      glassPage('/yard','REINFORCEMENT LEARNING · EXPERIMENTAL');};bar.appendChild(learning);
+      var open=function(){glassPage('/yard','REINFORCEMENT LEARNING · EXPERIMENTAL');};
+      if(learning.dataset.exp!=='1'){fetch('/api/yard/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({experimental:true})}).then(function(){learning.dataset.exp='1';open();}).catch(open);return;}
+      open();};bar.appendChild(learning);
     // The small light on R is on only while shadow mode is on (off by default). The panel's own switch tells the board at once; a slow check keeps it honest if it changes elsewhere.
     function shadowLight(on){learning.classList.toggle('lit',!!on);learning.title=on?'Shadow mode is ON (experimental). Click to switch it off.':'Reinforcement learning (experimental). Click to open.';}
-    function shadowPoll(){if(!alive)return;fetch('/api/yard/settings',{cache:'no-store'}).then(function(r){return r.json();}).then(function(j){learning.hidden=!(j&&j.experimental&&j.experimental.on);shadowLight(j&&j.shadow&&j.shadow.on);}).catch(function(){learning.hidden=true;});}
+    function shadowPoll(){if(!alive)return;fetch('/api/yard/settings',{cache:'no-store'}).then(function(r){return r.json();}).then(function(j){learning.dataset.exp=(j&&j.experimental&&j.experimental.on)?'1':'0';shadowLight(j&&j.shadow&&j.shadow.on);}).catch(function(){});}
     window.addEventListener('message',function(e){if(e.origin===location.origin&&e.data&&typeof e.data.hubShadow==='boolean')shadowLight(e.data.hubShadow);});
     shadowPoll();var shadowTimer=setInterval(function(){if(!alive){clearInterval(shadowTimer);return;}shadowPoll();},20000);
     setupBtn.hidden=true;setupBtn.classList.add('hb-setup-secondary');

@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import time
 import threading
 from urllib.parse import urlsplit
@@ -88,6 +89,9 @@ def install_media() -> tuple[bool, str]:
 
 
 def install_mcp() -> tuple[bool, str]:
+    if sys.platform == 'darwin':                       # a Mac: the Hub's own macOS PC-control server, not Windows MCP
+        from .setup_actions import _install_mac_control
+        return _install_mac_control()
     from . import mcp
     ok, log = RT.install('mcp', ['windows-mcp'])
     if not ok:
@@ -137,7 +141,8 @@ def install_one(capability: str, options: dict) -> tuple[str, str]:
         model = options.get('model', '')
         if model not in ('', 'tiny', 'base', 'small'):
             return 'failed', 'Choose tiny, base or small.'
-        ok, log = RT.install('speech', ['faster-whisper', 'edge-tts'])
+        from .setup_actions import WHISPER_AV
+        ok, log = RT.install('speech', ['faster-whisper', WHISPER_AV, 'edge-tts'])
         if not ok:
             return 'failed', log
         if model:
@@ -271,10 +276,12 @@ def llm_access() -> dict:
         out["providers"] = sorted({ln.strip().split()[0] for ln in text.splitlines()
                                    if ln.strip() and ln.strip()[0].isalpha()
                                    and "credential" not in ln.lower()})[:8]
-    out["claude_code"] = bool(shutil.which("claude"))
+    from .. import cli_tools as _CT
+    out["claude_code"] = bool(_CT.find("claude"))
     # The same path missions.py starts on a cold boot, plus PATH.
-    ollama_app = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama app.exe"
-    out["ollama"] = ollama_app.is_file() or bool(shutil.which("ollama"))
+    ollama_app = (Path("/Applications/Ollama.app") if sys.platform == "darwin"
+                  else Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama app.exe")
+    out["ollama"] = ollama_app.exists() or bool(shutil.which("ollama"))
     out["ready"] = out["opencode_credentials"] > 0 or out["claude_code"] or out["ollama"]
     return out
 
@@ -411,10 +418,17 @@ async def save_projects(request):
 
 def share_path(value):
     value = str(value or '').strip()
-    pieces = value[2:].split('\\') if value.startswith('\\\\') else []
-    if len(pieces) < 2 or any(not p or p in ('.', '..') for p in pieces) or any(c in value for c in '\r\n"<>|?*') or ':' in value:
-        raise ValueError('Enter a Windows share path such as \\\\server\\share.')
+    if not LOC.share_href(value):
+        raise ValueError('Enter a shared drive such as \\\\server\\share (Windows) or smb://server/share (Mac).')
     return value
+
+
+def _mounted(path):
+    """Where a shared drive can be read on this computer: the UNC path itself on Windows; on a Mac, the /Volumes folder Finder made."""
+    if os.name == 'nt':
+        return path if path.startswith('\\\\') else '\\\\' + LOC.share_href(path)[6:].replace('/', '\\')
+    share = LOC.share_href(path)[6:].split('/')[1]
+    return os.path.join('/Volumes', share)
 
 
 @routes.post('/api/onboarding/smb/{action}')
@@ -426,18 +440,22 @@ async def smb(request):
         raise web.HTTPBadRequest(text=str(exc))
     action = request.match_info['action']
     if action == 'connect':
-        # Native Explorer handles credentials. Nothing secret traverses this API.
-        subprocess.Popen(['explorer.exe', path])
-        return web.json_response({'ok': True, 'detail': 'Complete the connection in Windows, then Test and save.'})
+        # The system's own connect window handles credentials (Explorer on Windows, Finder and the Keychain on a Mac). Nothing secret traverses this API.
+        if os.name == 'nt':
+            subprocess.Popen(['explorer.exe', _mounted(path)])
+            return web.json_response({'ok': True, 'detail': 'Complete the connection in Windows, then Test and save.'})
+        subprocess.Popen(['open', LOC.share_href(path)])
+        return web.json_response({'ok': True, 'detail': 'Complete the connection in Finder, then Test and save.'})
     if action != 'save':
         raise web.HTTPNotFound()
     def test():
-        with os.scandir(path) as entries:
+        with os.scandir(_mounted(path)) as entries:
             next(entries, None)
     try:
         await asyncio.wait_for(asyncio.to_thread(test), 12)
-    except (OSError, asyncio.TimeoutError):
-        raise web.HTTPBadRequest(text='Cannot read that share. Connect in Windows, then retry.')
+    except (OSError, asyncio.TimeoutError, IndexError):
+        raise web.HTTPBadRequest(text='Cannot read that share yet. Press CONNECT, sign in in the window that opens ('
+                                 + ('Windows' if os.name == 'nt' else 'Finder') + '), then retry.')
     errors = await asyncio.to_thread(LOC.save, {'smb_share': path})
     if errors:
         raise web.HTTPBadRequest(text=str(errors))

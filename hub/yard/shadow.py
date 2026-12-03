@@ -21,7 +21,8 @@ DIR = STATE / "data" / "yard"
 POLICY = DIR / "policy.json"
 LOG = DIR / "shadow.jsonl"
 MAX_BYTES = 2_000_000
-_CACHE: dict = {"mtime": None, "learner": None}
+SUPPORT = DIR / "support.npy"
+_CACHE: dict = {"mtime": None, "learner": None, "support_mtime": None, "support": None}
 
 
 def enabled() -> bool:
@@ -42,6 +43,42 @@ def _learner():
         lr.actor = L.Actor.load(json.loads(POLICY.read_text(encoding="utf-8"))["linear"])
         _CACHE.update(mtime=mtime, learner=lr)
     return _CACHE["learner"]
+
+
+def _support():
+    """The support check fitted on what the learner chose during its last yard session, or None before the first session that saved them."""
+    try:
+        mtime = SUPPORT.stat().st_mtime
+    except OSError:
+        return None
+    if _CACHE["support_mtime"] != mtime:
+        import numpy as np
+        from .conservative import Support
+        _CACHE.update(support_mtime=mtime, support=Support().fit(np.load(SUPPORT)))
+    return _CACHE["support"]
+
+
+def _rerank(acts: list, X, lr, act: dict, names: dict) -> dict:
+    """SayCan, recorded only: the language model's choice re-ranked by the learner's view of what can work here, where the learner has seen
+    something like this screen. The model gives one choice and how sure it is, so its usefulness score is that confidence for its choice and
+    the rest shared among the others. A control the learner has not seen anything like keeps the model's score (the learner's say is ignored)."""
+    import numpy as np
+    from .conservative import rerank
+    sup = _support()
+    p = lr.actor.forward(X)[0]
+    p = np.asarray(p, dtype=float).ravel()
+    live_id, live_do = (act.get("control") or {}).get("id"), act.get("do")
+    conf = act.get("confidence")
+    conf = float(conf) if isinstance(conf, (int, float)) and 0 < float(conf) <= 1 else 0.7
+    keys = [f"{a.get('do')}:{a.get('id', '')}" for a in acts]
+    live_key = f"{live_do}:{live_id if live_id is not None else ''}"
+    other = (1.0 - conf) / max(1, len(keys) - 1)
+    model = {k: (conf if k == live_key else other) for k in keys}
+    afford = {k: float(p[i]) / float(p.max() or 1.0) for i, k in enumerate(keys)}
+    covered = {k: bool(sup.covered(X[i])) for i, k in enumerate(keys)} if sup is not None else {k: False for k in keys}
+    pick, _scores = rerank(model, afford, covered)
+    a = acts[keys.index(pick)]
+    return {**_label(a, names), "changed": pick != live_key, "covered": covered.get(live_key, False), "support": sup is not None}
 
 
 def _append(row: dict) -> None:
@@ -86,7 +123,12 @@ def note(goal: str, app: str, prompt: str, act: dict, step: int) -> None:
         live_id = (act.get("control") or {}).get("id")
         live = {"do": act.get("do")} if live_id is None else {**_label({"do": act["do"], "id": live_id}, names)}
         agree = live.get("do") == would.get("do") and (live_id is None or live_id == would.get("id"))
-        _append({"kind": "step", "at": round(time.time(), 1), "goal": goal[:80], "app": app[:40], "step": step, "live": live, "would": _label(would, names), "agree": bool(agree)})
+        row = {"kind": "step", "at": round(time.time(), 1), "goal": goal[:80], "app": app[:40], "step": step, "live": live, "would": _label(would, names), "agree": bool(agree)}
+        try:
+            row["rerank"] = _rerank(acts, X, lr, act, names)
+        except Exception as exc:  # noqa: BLE001
+            logger.info("yard shadow: no re-rank: %s", exc)
+        _append(row)
     except Exception as exc:  # noqa: BLE001 - watching must never get in the way of doing
         logger.info("yard shadow: could not note a step: %s", exc)
 
@@ -106,6 +148,8 @@ def summary(last: int = 12) -> dict:
     except (OSError, ValueError):
         rows = []
     steps = [r for r in rows if r.get("kind") == "step"]
+    rr = [r["rerank"] for r in steps if isinstance(r.get("rerank"), dict)]
     return {"policy": POLICY.exists(), "enabled": enabled(), "steps": len(steps), "agree": sum(1 for r in steps if r.get("agree")),
+            "rerank": {"steps": len(rr), "changed": sum(1 for r in rr if r.get("changed")), "covered": sum(1 for r in rr if r.get("covered")), "support": SUPPORT.exists()},
             "tasks": sum(1 for r in rows if r.get("kind") == "result"), "tasks_ok": sum(1 for r in rows if r.get("kind") == "result" and r.get("ok")),
             "last": steps[-last:]}

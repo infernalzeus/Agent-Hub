@@ -342,9 +342,9 @@ def test_forbidden_controls_can_be_hidden_from_the_agent_and_that_only_tightens(
              {"window": APP, "control": "button", "name": "Play", "parent": 0, "flags": "", "x": 10, "y": 10, "clickable": True},
              {"window": APP, "control": "button", "name": "Delete playlist", "parent": 0, "flags": "", "x": 10, "y": 40, "clickable": True}]
     names = lambda: {c["node"]["name"] for c in DA.controls(nodes, APP, "play it")}           # noqa: E731
-    assert names() == {"Play", "Delete playlist"}                                             # today: listed, refused when pressed
-    K.set_many({"hide_forbidden": True})
-    assert names() == {"Play"} and PC.never_press("Delete playlist")
+    assert names() == {"Play"} and PC.never_press("Delete playlist")                          # on by default since 3 Dec: never listed to the model
+    K.set_many({"hide_forbidden": False})
+    assert names() == {"Play", "Delete playlist"}                                             # switched off: listed, and still refused when pressed
 
 
 def test_a_mission_is_rewarded_by_your_approval_first_and_by_the_checks_second(state, monkeypatch):

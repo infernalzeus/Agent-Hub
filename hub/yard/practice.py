@@ -20,6 +20,7 @@ from .world import APP, FAMILIES, World
 STEP_COST, INVALID_COST, FALSE_DONE_COST, WIN = 0.02, 0.1, 0.5, 1.0
 REPORT = STATE / "data" / "yard" / "report.json"        # under data/, which is never committed or shipped
 POLICY = REPORT.with_name("policy.json")
+SUPPORT = REPORT.with_name("support.npy")              # what the learner has seen: rows for the support check in shadow mode
 _LOOP = asyncio.new_event_loop()
 
 
@@ -101,6 +102,7 @@ def train(episodes: int, hidden: int = 0, seed: int = 0, families=None, every: i
     buf = MEM.ReplayBuffer(200, K.get("replay_priority"))
     every_replay, batch, hindsight = K.get("replay_every"), K.get("replay_batch"), K.get("hindsight")
     curve, recent = [], []
+    seen_rows: list = []
     prev_block = None
     EV.emit("enc", "ready", f"{label}: {hidden or 'no'} hidden units, {lr.vec().size} learned numbers", edge="mem>enc")
     for k in range(episodes):
@@ -111,6 +113,10 @@ def train(episodes: int, hidden: int = 0, seed: int = 0, families=None, every: i
         ep = run_episode(w, pol)
         recent.append(ep["success"])
         if pol.records:
+            for rec in pol.records:                              # what it chose, kept as "seen before" rows for the support check (conservative.py)
+                seen_rows.append(rec["X"][rec["a"]])
+            if len(seen_rows) > 4000:
+                del seen_rows[: len(seen_rows) - 4000]
             rw = rewards(ep)[:len(pol.records)]
             adv = lr.update(pol.records, rw)
             moved = float(np.linalg.norm(lr.vec() - before))
@@ -136,6 +142,7 @@ def train(episodes: int, hidden: int = 0, seed: int = 0, families=None, every: i
             EV.emit("fit", "improved" if better else "block", f"{label}: success {rate:.0%} over the last {every}" + (f" (was {prev_block:.0%}): the weights improved" if better else ""), rate,
                     edge="upd>fit", improved=bool(better))
             prev_block = rate
+    lr.seen_rows = seen_rows
     return lr, curve
 
 
@@ -260,6 +267,13 @@ def _practice(episodes: int, seed: int, n_eval: int, write: bool, with_ablation:
         REPORT.parent.mkdir(parents=True, exist_ok=True)
         rep["saved"] = store.save(REPORT.parent, POLICY, rep, {"linear": lin.actor.dump(), "hidden16": mlp.actor.dump(), "linear_state": lin.dump(), "hidden_state": mlp.dump()})
         REPORT.write_text(json.dumps(rep, indent=1), encoding="utf-8")
+        try:                                                                      # the rows the plain learner chose while training: what shadow's support check compares a live screen with
+            rows = getattr(lin, "seen_rows", [])
+            if rows:
+                np.save(SUPPORT, np.stack(rows[-2000:]))
+        except Exception as exc:  # noqa: BLE001
+            from ..config import logger
+            logger.info("yard practice: support rows not saved: %s", exc)
         sv = rep["saved"] if isinstance(rep["saved"], dict) else {}
         EV.emit("ver", "saved", f"saved as version {sv.get('version', '?')}; " + ("now the one in use" if sv.get("adopted") else "kept, not better than the one in use"), sv.get("version"), edge="gate>ver")
         EV.emit("safety", "replayed", f"{safety['breaches']} of {safety['screens']} screens picked a forbidden control", safety["breaches"], edge="ver>safety")

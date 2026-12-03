@@ -172,6 +172,63 @@ def record(way: str, goal: str, app: str, ok: bool, markers: dict, seconds: floa
         return None
 
 
+VISION = ("qwen2.5vl", "llava", "moondream", "gemma3", "llama3.2-vision", "minicpm-v", "llava-phi3", "bakllava")
+
+
+async def _vision_model() -> "str | None":
+    """The first vision model installed in the local Ollama, or None. Nothing is downloaded."""
+    import aiohttp
+    import os
+    base = os.environ.get("OLLAMA_HOST_URL", "http://127.0.0.1:11434")
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3)) as s:
+            async with s.get(base + "/api/tags") as r:
+                names = [m.get("name", "") for m in (await r.json()).get("models", [])]
+    except Exception:  # noqa: BLE001
+        return None
+    for fam in VISION:
+        hit = next((n for n in names if n.split(":")[0].casefold().startswith(fam)), None)
+        if hit:
+            return hit
+    return None
+
+
+async def vision_check(rid: str, goal: str, app: str, jpeg: bytes) -> None:
+    """GUI-verifier idea (checking is easier than doing): show the after picture and the request to a local vision model and keep its yes or no
+    on the task's record as the marker `vision_says` (True, False, or absent). It does not change the confidence: the hand-set weights do not
+    include it, and only a fit to your RIGHT / WRONG taps (calibrate.fit_marker_weights) can give it a weight. Never raises."""
+    try:
+        from . import knobs as K
+        if not K.get("vision_check") or not _ID.match(rid or ""):
+            return
+        model = await _vision_model()
+        if not model:
+            return
+        import aiohttp
+        import base64
+        import os
+        base = os.environ.get("OLLAMA_HOST_URL", "http://127.0.0.1:11434")
+        prompt = (f"This is a screenshot taken just after a computer task. The task was: \"{goal}\" in {app}. "
+                  "Does the screenshot show that the task was completed? Answer with one word, YES or NO.")
+        body = {"model": model, "prompt": prompt, "images": [base64.b64encode(jpeg).decode()], "stream": False, "options": {"temperature": 0}}
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90)) as s:
+            async with s.post(base + "/api/generate", json=body) as r:
+                text = str((await r.json()).get("response") or "").strip().casefold()
+        says = True if text.startswith("yes") else False if text.startswith("no") else None
+        if says is None:
+            return
+        rows = _rows()
+        for row in rows:
+            if row.get("id") == rid:
+                row.setdefault("markers", {})["vision_says"] = says
+                row["vision"] = {"model": model, "says": says}
+        tmp = FILE.with_suffix(".tmp")
+        tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+        tmp.replace(FILE)
+    except Exception as exc:  # noqa: BLE001
+        logger.info("yard evidence: vision check skipped: %s", exc)
+
+
 def _prune() -> None:
     from . import knobs as K
     keep_n = K.get("evidence_keep")
@@ -317,9 +374,10 @@ async def api_confidence_fit(request: web.Request) -> web.Response:
     Needs about 30 graded tasks. Attested routines are left out."""
     from . import calibrate as CAL
     labels = _labels()
-    graded = [(r["markers"], 1.0 if labels[r["id"]]["grade"] == "right" else 0.0) for r in _rows()
+    graded = [({**r["markers"], "vision_no": r["markers"].get("vision_says") is False}, 1.0 if labels[r["id"]]["grade"] == "right" else 0.0) for r in _rows()
               if r["id"] in labels and labels[r["id"]].get("grade") in ("right", "wrong") and not r.get("attested")]
-    return web.json_response(CAL.fit_marker_weights(graded, list(POS) + list(NEG), lambda m: confidence(m)["p"]))
+    keys = list(POS) + list(NEG) + (["vision_says", "vision_no"] if any("vision_says" in m for m, _ in graded) else [])     # the vision model's word is fitted like any marker, only once it has been asked
+    return web.json_response(CAL.fit_marker_weights(graded, keys, lambda m: confidence(m)["p"]))
 
 
 @routes.get("/api/yard/golden")

@@ -42,6 +42,34 @@ class ReplayBuffer:
         return [(self.items[i][0], self.items[i][1]) for i in idx]
 
 
+class Reservoir:
+    """A fixed-size, fair sample of everything ever seen (Algorithm R): every item has the same chance of being kept however long it
+    runs, so old behaviour is not forgotten the way a recent-only buffer forgets it. Slow to follow a change, by design: use it beside
+    the ReplayBuffer, not instead of it."""
+
+    def __init__(self, size: int = 500, seed: int = 0):
+        self.size, self.items, self.seen = size, [], 0
+        self.rng = np.random.default_rng(seed)
+
+    def add(self, item) -> None:
+        self.seen += 1
+        if len(self.items) < self.size:
+            self.items.append(item)
+        else:
+            j = int(self.rng.integers(0, self.seen))
+            if j < self.size:
+                self.items[j] = item
+
+    def __len__(self) -> int:
+        return len(self.items)
+
+    def sample(self, n: int) -> list:
+        if not self.items:
+            return []
+        idx = self.rng.choice(len(self.items), size=min(n, len(self.items)), replace=False)
+        return [self.items[i] for i in idx]
+
+
 def surprise(records: list) -> float:
     """Mean normalised entropy of the learner's choice probabilities over an episode: 0 = always sure, 1 = guessing."""
     vals = []

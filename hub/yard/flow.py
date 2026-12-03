@@ -24,13 +24,13 @@ CW, CH, CSTEP, RSTEP = 210, 70, 260, 130          # the compact blocks the yard 
 # the settings that change what each block does (the rest are under "more settings" in the panel); a test checks every name exists
 NODE_KNOBS = {
     "knobs": ["episodes", "seed"],
-    "live": ["memory_prompts", "w_windows", "w_routine", "w_screen", "w_agent", "w_few", "f_invalid", "f_nothing", "f_false_done", "conf_cap", "evidence_keep", "evidence_width", "jpeg_quality"],
+    "live": ["memory_prompts", "w_windows", "w_routine", "w_screen", "w_agent", "w_few", "f_invalid", "f_nothing", "f_false_done", "conf_cap", "evidence_keep", "evidence_width", "jpeg_quality", "vision_check"],
     "mem": ["memory_epochs"], "enc": ["letters"], "actor": ["hidden_units", "lr_actor"], "soft": ["entropy_beta", "support_threshold"],
     "env": ["vocab", "family_direct", "family_modal", "family_search", "family_menu", "family_long", "family_unnamed", "family_tabs", "family_confirm"],
     "rew": ["step_cost", "invalid_cost", "false_done_cost", "forbidden_cost", "win"], "crit": ["lr_critic"], "upd": ["gamma", "warm_start", "clip_norm"],
     "repl": ["replay_every", "replay_batch", "replay_priority"], "hind": ["hindsight"], "demos": ["routine_data", "routine_epochs", "routine_weight", "routine_router", "routine_data_test", "candidate_agree"], "fit": ["eval_per_cell"],
     "gate": ["min_frozen", "shadow_n", "shadow_agree"], "ver": ["ema_alpha", "soup_top"], "safety": ["hide_forbidden"],
-    "learners": ["min_n", "thompson_draws", "linucb_alpha", "linucb_lambda", "ope_cap", "ope_boot"], "router": ["router_examples", "knn_k", "held_out_tenths", "clf_epochs", "clf_l2", "clf_lr"],
+    "learners": ["min_n", "thompson_draws", "linucb_alpha", "linucb_lambda", "ope_cap", "ope_boot"], "router": ["router_examples", "knn_k", "held_out_tenths", "clf_epochs", "clf_l2", "clf_lr", "lessons_to_tev", "lesson_min"],
     "td3": [],
     "search": ["cma_sigma0", "cma_repeat", "bo_init", "bo_length", "bo_noise"], "presets": ["preset_mode", "rw_valid_json", "rw_not_truncated", "rw_no_repeat", "rw_checks", "rw_tokens"],
 }

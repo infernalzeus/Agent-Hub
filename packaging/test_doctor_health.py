@@ -53,6 +53,8 @@ def test_asking_the_doctor_while_signed_out_is_refused_not_quietly_given_to_a_lo
 
 
 def test_the_local_team_is_used_only_when_asked_for(tmp_path, monkeypatch):
+    from hub.features import missions as _M
+    monkeypatch.setattr(_M, "runtime_installed", lambda r: True)                    # every engine present, whatever this machine has
     monkeypatch.setattr(SUP, "FILE", tmp_path / "ids.json")
     monkeypatch.setattr(SUP, "claude_health", lambda: {"ok": False, "why": SUP.SIGN_IN})
     seen = {}

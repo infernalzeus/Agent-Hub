@@ -62,7 +62,7 @@
  const markHost=document.getElementById('hero-mark');
  function mountMark(){
   if(mark||!markHost)return;
-  try{if(window.AgentHubMark){mark=AgentHubMark.mount(markHost,{state:'live',mode:'crystal',shell,touchLock:true,reducedMotion:reduced.matches});if(mark)stopToggle=AgentHubMark.tapToToggle(document.getElementById('landing'),mark,markHost,{rippleIn:document.getElementById('landing'),onToggle:value=>{shell=value;}});}}catch(error){mark=null;}
+  try{if(window.AgentHubMark){mark=AgentHubMark.mount(markHost,{state:'dormant',shell,touchLock:true,reducedMotion:reduced.matches});if(mark)stopToggle=AgentHubMark.tapToToggle(document.getElementById('landing'),mark,markHost,{rippleIn:document.getElementById('landing'),onToggle:value=>{shell=value;}});}}catch(error){mark=null;}
   // Never substitute a stored picture for the live core. GPU failure leaves the title and doors readable.
   requestAnimationFrame(()=>setTimeout(()=>markHost.classList.add('on'),140));
  }

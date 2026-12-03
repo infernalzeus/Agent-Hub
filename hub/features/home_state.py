@@ -396,9 +396,12 @@ async def api_open_folder(request: web.Request) -> web.Response:
     folder = AS.folder_of(sid) if sid else None
     if not folder:
         raise web.HTTPNotFound(text="That session's folder is not known or no longer exists")
-    if os.name != "nt":
-        raise web.HTTPNotImplemented(text="Opening a folder is only built for Windows")
-    os.startfile(folder)                                  # noqa: S606 - a folder the log scan reported, opened in Explorer
+    if os.name == "nt":
+        os.startfile(folder)                              # noqa: S606 - a folder the log scan reported, opened in Explorer
+    else:
+        import subprocess
+        import sys
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", folder])     # Finder on a Mac
     return web.json_response({"ok": True, "folder": folder})
 
 

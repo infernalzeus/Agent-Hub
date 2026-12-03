@@ -49,7 +49,8 @@ import re
 import shutil
 from pathlib import Path
 
-CLAUDE_EXE = shutil.which("claude") or "claude"
+from .. import cli_tools as _CT
+CLAUDE_EXE = _CT.find("claude") or "claude"
 
 
 def render_agent_md(name: str, load_persona) -> str | None:
@@ -78,7 +79,7 @@ def materialize_agents(wt: Path, names: list[str], load_persona) -> None:
 def build_cmd(*, agent: str, model: str | None) -> list[str]:
     """The brief is NOT here: it goes in on stdin. A command line is limited (8,191 characters through the npm .cmd shim on
     Windows), and a doctor brief carrying the Hub's facts is longer: 'The command line is too long', 2 Nov 2026."""
-    cmd = [CLAUDE_EXE, "-p", "--output-format", "stream-json", "--verbose",
+    cmd = [_CT.find("claude") or CLAUDE_EXE, "-p", "--output-format", "stream-json", "--verbose",
            "--permission-mode", "acceptEdits", "--agent", agent]
     if model:
         cmd += ["--model", model]

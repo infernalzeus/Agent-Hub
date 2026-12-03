@@ -576,7 +576,7 @@ function card(m,child){
   const dotCls = m.status==='running' ? 'running' : m.status;
   return `<div class="card ${child?'child':''} ${need?'needs':''} ${m.id===SEL?'sel':''} ${open?'open':''}" data-id="${m.id}" title="${need?esc(need[2]):''}">
     <div class="pj">${ic('folder')}${esc(m.project_name)}</div>
-    <div class="top"><span class="dot ${dotCls}"></span>${need?`<span class="tag-act tag-${need[1]}">${need[0]}</span>`:`<span style="font-size:10.5px;color:var(--text-muted);letter-spacing:.4px">${esc(sname(m.status))}</span>`}${prof}${m.runtime==='claude-code'?'<span class="pill">claude</span>':''}${m.model?`<span class="pill" title="${esc(m.model)}${m.model_note?' \u2014 '+esc(m.model_note):''}">${esc(shortM(m.model))}${m.model_note?' \u26a0':''}</span>`:''}<span class="spacer"></span>
+    <div class="top"><span class="dot ${dotCls}"></span>${need?`<span class="tag-act tag-${need[1]}">${need[0]}</span>`:`<span style="font-size:10.5px;color:var(--text-muted);letter-spacing:.4px">${esc(sname(m.status))}</span>`}${prof}${m.runtime==='claude-code'?'<span class="pill">claude</span>':(m.runtime==='codex'?'<span class="pill">codex</span>':'')}${m.model?`<span class="pill" title="${esc(m.model)}${m.model_note?' \u2014 '+esc(m.model_note):''}">${esc(shortM(m.model))}${m.model_note?' \u26a0':''}</span>`:''}<span class="spacer"></span>
       <span style="font-size:10px;color:var(--text-faint)">${ago(m.created)}</span><span class="chev">${ic(open?'chevu':'chevd')}</span></div>
     <div class="asktxt">${esc(m.brief)}</div>
     ${open ? deep(m) : `<div class="mt">${m.changed?`<span>${m.changed} file${m.changed>1?'s':''}</span>`:''}${cardTime(m)}${cardModels(m)}</div>`}
@@ -830,7 +830,7 @@ async function renderDetail(id){
       <div class="sub">
         <span class="pill">${ic('folder')}${esc(d.project_name)}</span>
         <span class="pill">${esc(sname(d.status))}</span>
-        ${d.profile&&d.profile!=='code'?`<span class="pill">${esc((PROFILES[d.profile]||{}).label||d.profile)}</span>`:''}${d.reference?'<span class="pill">wiki ref</span>':''}${d.runtime==='claude-code'?'<span class="pill">claude</span>':''}
+        ${d.profile&&d.profile!=='code'?`<span class="pill">${esc((PROFILES[d.profile]||{}).label||d.profile)}</span>`:''}${d.reference?'<span class="pill">wiki ref</span>':''}${d.runtime==='claude-code'?'<span class="pill">claude</span>':(d.runtime==='codex'?'<span class="pill">codex</span>':'')}
         ${d.autonomy&&d.autonomy!=='plan'?`<span class="pill">${esc(AUTONOMY[d.autonomy])}</span>`:''}
         ${d.model?`<span>${esc(d.model.replace('opencode/','').replace('ollama/',''))}</span>`:''}
         <span>${ago(d.created)} ago</span>${secs?`<span>agents worked ${fmtS(secs)}</span>`:''}
@@ -1423,10 +1423,13 @@ function newMission(preProject){
       <select id="nm-runtime">
         <option value="opencode">OpenCode</option>
         <option value="claude-code">Claude Code</option>
+        <option value="codex">Codex</option>
       </select>
       <div id="nm-model-wrap"><label>Model</label><select id="nm-model">${modelOpts}</select></div>
+      <div id="nm-cli-model-wrap" style="display:none"><label>Model</label><select id="nm-cli-model"></select>
+        <input type="text" id="nm-cli-model-id" placeholder="or type a model id" autocomplete="off" style="margin-top:6px"></div>
       <div class="note" id="nm-rec" style="color:var(--text-muted)"></div>
-      <div class="note" id="nm-claude-note" style="display:none;color:var(--text-faint)">Same agent/persona, same worktree/diff/APPLY flow — just runs on the claude CLI instead of opencode. Uses claude's own default model unless you pin one below.</div>
+      <div class="note" id="nm-claude-note" style="display:none;color:var(--text-faint)"></div>
       <label>AUTONOMY — how much it interrupts you</label>
       <div class="dial" id="nm-dial"><button type="button" data-a="ask">ASK FIRST</button><button type="button" data-a="plan" class="on">PLAN,<br>THEN WAIT</button><button type="button" data-a="auto">RUN &amp;<br>REVIEW</button></div>
       <div class="note" id="nm-dial-hint" style="color:var(--text-muted)"></div>
@@ -1475,11 +1478,25 @@ function newMission(preProject){
     }
   }
   document.querySelectorAll('input[name=nm-kind]').forEach(r=>r.onchange=syncMode);
-  $('nm-runtime').onchange = () => {
-    const isClaude = $('nm-runtime').value === 'claude-code';
-    $('nm-model-wrap').style.display = isClaude ? 'none' : 'block';
-    $('nm-claude-note').style.display = isClaude ? 'block' : 'none';
+  // Engines: the same agents, private copy, review and APPLY on each; only the adapter and its models differ.
+  // Not installed ones say so; the first installed one is chosen to start with.
+  let RTS = [];
+  const syncRuntime = () => {
+    const id = $('nm-runtime').value, r = RTS.find(x => x.id === id) || {}, cli = id !== 'opencode';
+    $('nm-model-wrap').style.display = cli ? 'none' : 'block';
+    $('nm-cli-model-wrap').style.display = cli ? 'block' : 'none';
+    if(cli) $('nm-cli-model').innerHTML = (r.models||[]).map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('');
+    const note = $('nm-claude-note');
+    note.innerHTML = (r.note ? esc(r.note) : '') + (r.installed === false ? ` <b>Not installed on this computer.</b> <a href="/setup#models">Settings &gt; Models &amp; agents</a> shows how to add it.` : '');
+    note.style.display = note.innerHTML ? 'block' : 'none';
   };
+  $('nm-runtime').onchange = syncRuntime;
+  jget('/api/missions/runtimes').then(d => {
+    RTS = d.runtimes || [];
+    [...$('nm-runtime').options].forEach(o => { const r = RTS.find(x => x.id === o.value); if(r && !r.installed) o.textContent = r.name + ' (not installed)'; });
+    if(d.default) $('nm-runtime').value = d.default;
+    syncRuntime();
+  }).catch(() => {});
   document.querySelectorAll('.nm-pm').forEach(btn=>btn.onclick=()=>{
     PMODE = btn.dataset.pm;
     document.querySelectorAll('.nm-pm').forEach(b=>b.classList.toggle('sel', b===btn));
@@ -1523,7 +1540,8 @@ function newMission(preProject){
 
     const runtime = $('nm-runtime').value;
     const body = { brief, kind:k, projects, runtime, profile:$('nm-profile').value, reference:$('nm-ref').checked, autonomy:AUT,
-      model: (runtime==='claude-code' ? undefined : ($('nm-model').value||undefined)) };
+      model: (runtime==='opencode' ? ($('nm-model').value||undefined)
+                                   : (($('nm-cli-model-id').value||'').trim() || $('nm-cli-model').value || undefined)) };
     if(k==='single')      body.agent  = $('nm-agent').value;
     else if(k==='team')   body.agents = TEAM.slice();
     else if(k==='parallel') body.agents = [...document.querySelectorAll('.nm-pa:checked')].map(c=>c.value);

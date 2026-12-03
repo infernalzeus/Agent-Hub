@@ -60,7 +60,7 @@ async def _start_taildrop_watcher() -> asyncio.subprocess.Process | None:
     if not capability_ready("tailscale"):
         return None
     if not Path(TAILSCALE_EXE).exists():
-        logger.warning("tailscale.exe not found at %s — Taildrop watcher not started", TAILSCALE_EXE)
+        logger.warning("Tailscale program not found at %s — Taildrop watcher not started", TAILSCALE_EXE)
         return None
     TAILDROP_DIR.mkdir(parents=True, exist_ok=True)
     logger.info("Starting Taildrop watcher -> %s", TAILDROP_DIR)

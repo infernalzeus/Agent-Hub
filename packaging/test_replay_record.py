@@ -1,5 +1,6 @@
 """Replay keeps a record (each step, its time, a picture), opens the app first when it is closed, can be stopped, and is what the routines panel shows before you approve."""
 import asyncio
+import os
 import json
 
 from aiohttp import web
@@ -195,9 +196,12 @@ def test_a_launch_replay_says_the_exact_command_and_where_the_name_came_from_and
     monkeypatch.setattr(PC, "_window_for", window_for)
     res = asyncio.run(PC.run_routine("l1"))
     assert checks == [] and res["ok"] and "Took" in res["say"]
-    assert 'windows.App {"mode": "launch", "name": "Apple Music"}' in res["command"]["text"] and "Start-menu entry" in res["command"]["source"]
+    if os.name == "nt":
+        assert 'windows.App {"mode": "launch", "name": "Apple Music"}' in res["command"]["text"] and "Start-menu entry" in res["command"]["source"]
+    else:                                                                                               # a Mac says how it opens the app instead
+        assert '"name": "Apple Music"' in res["command"]["text"] and "Applications" in res["command"]["text"]
     row = json.loads((tmp_path / "data" / "runs" / res["rid"] / "run.json").read_text(encoding="utf-8"))
-    assert "windows.App" in row["trace"][0]["why"]                                                       # the viewer shows it beside the step
+    assert ("windows.App" if os.name == "nt" else "Apple Music") in row["trace"][0]["why"]                                                       # the viewer shows it beside the step
 
 
 def test_a_stop_during_a_launch_is_recorded_as_stopped_not_as_worked(tmp_path, monkeypatch):
@@ -223,7 +227,7 @@ def test_a_launch_routine_lists_its_one_step_with_the_command_it_runs(tmp_path, 
         async with TestClient(TestServer(app)) as c:
             j = await (await c.get("/api/pc/routines/l1/steps")).json()
             s = j["steps"][0]
-            assert len(j["steps"]) == 1 and s["target"]["name"] == "Apple Music" and s["fixed"] and "Start-menu" in s["source"] and "windows.App" in s["command"]
+            assert len(j["steps"]) == 1 and s["target"]["name"] == "Apple Music" and s["fixed"] and (("Start-menu" in s["source"] and "windows.App" in s["command"]) if os.name == "nt" else "Applications" in s["command"])
     asyncio.run(go())
 
 

@@ -28,16 +28,20 @@ from ..runtime import STATE, write_json
 routes = web.RouteTableDef()
 FILE = STATE / "support_missions.json"
 SETTINGS = STATE / "support_settings.json"
-RUNTIMES = ("claude-code", "opencode")     # how the doctor works: Claude Code (default) or the local-first OpenCode team
+RUNTIMES = ("claude-code", "codex", "opencode")     # how the doctor works: Claude Code, Codex, or the local-first OpenCode team
 
 
 def default_runtime() -> str:
-    """The method the doctor uses when nobody picks one for this ask: what the owner chose on the Support page, else Claude Code."""
+    """The method the doctor uses when nobody picks one for this ask: what the owner chose on the Support page, else the first of
+    Claude Code, Codex, OpenCode that is installed here (the same rule missions use)."""
     try:
         v = json.loads(SETTINGS.read_text(encoding="utf-8")).get("runtime")
-        return v if v in RUNTIMES else RUNTIMES[0]
+        if v in RUNTIMES:
+            return v
     except (OSError, ValueError, AttributeError):
-        return RUNTIMES[0]
+        pass
+    from . import missions as M
+    return next((r for r in RUNTIMES if M.runtime_installed(r)), RUNTIMES[0])
 
 RULES = """You are the doctor for Agent Hub, a Python (aiohttp) app. Anything the owner wants changed in Agent Hub is yours to do: a fault, something that looks wrong, something that behaves
 differently from what they meant, a panel or button to add or change, a new capability, the installer, the website, the tests. Your working copy is a private git worktree of its
@@ -207,6 +211,13 @@ async def start(text: str, runtime: "str | None" = None, model: "str | None" = N
         from .. import agent_knowledge as _AK
         model = _AK.helper_model("doctor") or None                              # the model you chose for the Doctor on the Agency page
     note = ""
+    from . import missions as _M
+    if not _M.runtime_installed(runtime):
+        have = [r for r in RUNTIMES if _M.runtime_installed(r) and not (r == "claude-code" and claude_health().get("ok") is False)]
+        if not have:
+            raise web.HTTPBadRequest(text="The doctor needs Claude Code, Codex or OpenCode, and none is installed. "
+                                          "Settings > Models & agents shows how to add one.")
+        note, runtime = f"{runtime} is not installed here, so the doctor used {have[0]}. ", have[0]
     if runtime == "claude-code" and claude_health().get("ok") is False:
         why = claude_health().get("why") or SIGN_IN
         if not allow_local:
@@ -272,12 +283,12 @@ select{color:var(--tx);background:#05081f}button:hover{background:rgba(0,230,118
 .pr{font:12px/1.4 Consolas,monospace;color:var(--mu);white-space:pre-wrap;overflow-wrap:anywhere;max-height:170px;overflow:auto}.ok{color:var(--ac)}.warn{color:var(--am)}
 .m{border:1px solid var(--bd);border-radius:8px;padding:9px 11px;margin:8px 0}.m b{font:700 10px Orbitron,sans-serif;letter-spacing:.1em}.ans{white-space:pre-wrap;color:var(--mu);margin:6px 0;max-height:220px;overflow:auto;font-size:13px}
 </style><link rel="stylesheet" href="/theme.css"></head><body>
-<h1>SUPPORT · FIX AGENT HUB FROM HERE</h1>
+<h1>SUPPORT · FIX OR CHANGE AGENT HUB BY TALKING TO THE DOCTOR</h1>
 <div class="box"><div id="facts" class="pr">Reading the Hub…</div></div>
-<h2>WHAT IS WRONG?</h2>
-<div class="box"><textarea id="t" placeholder="Describe it, or leave this empty and press ASK THE DOCTOR to have it look at the facts above."></textarea>
+<h2>WHAT IS WRONG, OR WHAT SHOULD CHANGE?</h2>
+<div class="box"><textarea id="t" placeholder="Describe it in your own words: something broken (hand control does not respond), or something to change (make the landing page title bigger). Leave it empty to have the doctor look at the facts above."></textarea>
 <div class="row" id="chips"></div>
-<div class="row"><button id="ask">ASK THE DOCTOR</button><select id="rt" title="How the doctor works. Your choice is kept."><option value="claude-code">CLAUDE CODE</option><option value="opencode">LOCAL FIRST (OPENCODE)</option></select><button id="rf">REFRESH FACTS</button><span id="msg" class="warn"></span></div></div>
+<div class="row"><button id="ask">ASK THE DOCTOR</button><select id="rt" title="How the doctor works. Your choice is kept."><option value="claude-code">CLAUDE CODE</option><option value="codex">CODEX</option><option value="opencode">LOCAL FIRST (OPENCODE)</option></select><button id="rf">REFRESH FACTS</button><span id="msg" class="warn"></span></div></div>
 <h2>THE DOCTOR'S WORK</h2><div id="ms"></div>
 <script>
 const $=(i)=>document.getElementById(i), esc=(s)=>String(s==null?'':s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
@@ -288,16 +299,18 @@ function draw(s){
  const cl=(s.claude&&s.claude.ok===false)?'<div class="warn" style="margin-bottom:6px">'+esc(s.claude.why)+' Until then the doctor works with the local team.</div>':'';
  $('facts').innerHTML=cl+'<span class="'+(bad||apps.length?'warn':'ok')+'">'+(bad||apps.length?bad+' recent warning(s)':'No recent warnings')+'</span>  ·  Hub v'+esc(s.hub.version)+' up '+Math.round(s.hub.uptime_s/60)+' min  ·  disk free '+esc(JSON.stringify(s.disk_free_gb))+(apps.length?'\\n'+esc(apps.join('\\n')):'')+(bad?'\\n\\n'+esc(s.problems.join('\\n')):'');
  $('ms').innerHTML=s.missions.length?s.missions.map(m=>{const done=m.status==='awaiting_review',live=m.status==='running'||m.status==='queued';
-  return '<div class="m"><b>'+esc(m.id)+' · '+esc(m.status.toUpperCase())+'</b> <span class="warn">'+esc((m.model||'').replace('ollama/',''))+' '+(m.runtime==='claude-code'?'· Claude Code':'')+'</span>'
+  return '<div class="m"><b>'+esc(m.id)+' · '+esc(m.status.toUpperCase())+'</b> <span class="warn">'+esc((m.model||'').replace('ollama/',''))+' '+(m.runtime==='claude-code'?'· Claude Code':m.runtime==='codex'?'· Codex':'')+'</span>'
   +(live?'<div class="ans">Working in a private copy of the Hub…</div>':'')
   +'<div class="ans">'+esc(m.answer||m.error||'')+'</div>'
   +(done?'<div>'+m.changed+' file(s) changed'+(m.verify?(' · checks '+(m.verify.ok?'<span class=ok>passed</span>':'<span class=warn>failed</span>')):'')+'</div>':'')
-  +'<div class="row">'+(done&&m.changed?'<button data-a="apply" data-id="'+m.id+'">APPLY THE FIX</button>':'')+(done||m.status==='failed'?'<button class="red" data-a="discard" data-id="'+m.id+'">DISCARD</button>':'')+(m.status==='applied'?'<button data-a="restart">RESTART THE HUB TO USE IT</button>':'')+'</div></div>'}).join(''):'<div class="box">Nothing yet.</div>';
+  +(done||m.status==='failed'?'<div class="row"><textarea data-reply="'+m.id+'" rows="2" placeholder="Reply to the doctor about this: not quite, also do this, explain that..." style="min-height:44px"></textarea><button data-a="reply" data-id="'+m.id+'">REPLY</button></div>':'')+'<div class="row">'+(done&&m.changed?'<button data-a="apply" data-id="'+m.id+'">APPLY THE FIX</button>':'')+(done||m.status==='failed'?'<button class="red" data-a="discard" data-id="'+m.id+'">DISCARD</button>':'')+(m.status==='applied'?'<button data-a="restart">RESTART THE HUB TO USE IT</button>':'')+'</div></div>'}).join(''):'<div class="box">Nothing yet.</div>';
 }
 const USES=[['A MISSION FAILED','The last mission that failed: find out why it failed and say whether the cause is in the Hub or in the project it worked on. Fix it only if it is in the Hub.'],
  ['AN APP WILL NOT START','An app on Home shows "did not start". Read its error in the facts below, find the cause and fix it if it is in the Hub.'],
  ['RESTART TOOK TOO LONG','Restarting the Hub takes much longer than it should. Use the restart timing in the facts, find what the Hub does before it listens again, and propose the smallest change that shortens it.'],
  ['THE HUB FEELS SLOW','The Hub feels slow or the page stutters. Look for work done on every request or every poll, repeated log lines, and anything that blocks the event loop; fix the worst one.'],
+ ['CHANGE SOMETHING','Change this in Agent Hub (describe exactly what you see now and what you want instead): '],
+ ['A FEATURE DOES NOT WORK','This does not work (say what you did and what happened): '],
  ['READ THE LAST HOUR','Nothing specific is wrong. Read the recent warnings and errors in the facts, group them, and say which matter. Change nothing unless one is clearly a bug.']];
 USES.forEach(u=>{const b=document.createElement('button');b.textContent=u[0];b.title=u[1];b.onclick=()=>{$('t').value=u[1];$('t').focus()};$('chips').appendChild(b)});
 async function load(){try{draw(await api('/api/support/state'))}catch(e){$('facts').textContent='Could not read the Hub: '+e.message}}
@@ -305,8 +318,8 @@ $('ask').onclick=async()=>{$('ask').disabled=true;$('msg').textContent='';try{aw
 $('rf').onclick=load;
 $('rt').onchange=()=>api('/api/support/runtime',{runtime:$('rt').value}).catch(e=>{$('msg').textContent=e.message});
 $('ms').onclick=async(e)=>{const b=e.target.closest('button[data-a]');if(!b)return;const a=b.dataset.a,id=b.dataset.id;b.disabled=true;
- try{if(a==='apply')await api('/api/missions/'+id+'/apply',{});if(a==='discard')await api('/api/missions/'+id+'/discard',{});if(a==='restart'){if(!confirm('Restart Agent Hub now?'))return;await api('/api/restart',{})}}catch(x){$('msg').textContent=x.message}load()};
-load();setInterval(()=>{if(!document.hidden)load()},3000);
+ try{if(a==='reply'){const box=document.querySelector('textarea[data-reply="'+id+'"]'),t=(box&&box.value||'').trim();if(!t){$('msg').textContent='Write your reply first.';b.disabled=false;return}await api('/api/missions/'+id+'/continue',{message:t})}if(a==='apply')await api('/api/missions/'+id+'/apply',{});if(a==='discard')await api('/api/missions/'+id+'/discard',{});if(a==='restart'){if(!confirm('Restart Agent Hub now?'))return;await api('/api/restart',{})}}catch(x){$('msg').textContent=x.message}load()};
+load();setInterval(()=>{const f=document.activeElement;if(!document.hidden&&!(f&&f.dataset&&f.dataset.reply!==undefined&&f.value))load()},3000);
 </script></body></html>"""
 
 

@@ -36,6 +36,7 @@ import base64
 import ctypes
 import io
 import json
+import sys
 import threading
 import time
 from ctypes import wintypes
@@ -72,9 +73,24 @@ _VK_NAMES = {
 }
 
 
+MAC = sys.platform == "darwin"
+
+
 def available() -> bool:
-    """Can this machine record at all? Needs Windows and the imaging tools."""
+    """Can this machine record at all? Windows (input hooks) or a Mac (a listen-only event tap), plus the imaging tools."""
+    if MAC:
+        from . import screen_mac as SM
+        return SM.available() and MR.inproc_ready()
     return hasattr(ctypes, "windll") and MR.inproc_ready()
+
+
+# macOS key codes worth naming; letters and digits come from the same physical-key table PC control uses.
+_MAC_KEY_NAMES = {36: "Enter", 48: "Tab", 49: "Space", 51: "Backspace", 53: "Esc", 117: "Delete", 123: "Left", 124: "Right",
+                  125: "Down", 126: "Up", 115: "Home", 119: "End", 116: "PageUp", 121: "PageDown", 56: "Shift", 59: "Ctrl", 58: "Alt", 55: "Cmd",
+                  **{c: ch.upper() for ch, c in {"a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12,
+                     "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "9": 25, "7": 26,
+                     "8": 28, "0": 29, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46}.items()},
+                  **{code: f"F{i + 1}" for i, code in enumerate([122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111])}}
 
 
 def _vk_name(vk: int) -> str:
@@ -87,6 +103,15 @@ def _vk_name(vk: int) -> str:
 
 def _foreground() -> tuple[str, tuple[int, int, int, int]]:
     """The window in front, and its rectangle. ('', (0,0,0,0)) if unknown."""
+    if MAC:
+        try:
+            from . import screen_mac as SM
+            wid = SM.foreground()
+            r = SM.window_rect(wid) if wid else None
+            title = next((w["title"] for w in SM.list_windows() if w["id"] == wid), "")
+            return (title, (r[0], r[1], r[0] + r[2], r[1] + r[3])) if r else ("", (0, 0, 0, 0))
+        except Exception:
+            return "", (0, 0, 0, 0)
     try:
         u = ctypes.windll.user32
         hwnd = u.GetForegroundWindow()
@@ -185,9 +210,65 @@ class Session:
             "note": f"press {name}",
         })
 
+    # ── the Mac: a listen-only event tap ───────────────────────────────────────
+    def _pump_mac(self) -> None:
+        """Watch clicks and key presses with a listen-only event tap: it can see input but never change or block it. The tap only
+        queues what happened; the work (a picture around each click) is done outside it, so a slow picture cannot stall your mouse."""
+        import Quartz as Q
+        queue: list = []
+
+        def tap_cb(proxy, kind, event, refcon):
+            try:
+                if kind in (Q.kCGEventTapDisabledByTimeout, Q.kCGEventTapDisabledByUserInput):
+                    Q.CGEventTapEnable(self._tap, True)
+                elif kind in (Q.kCGEventLeftMouseDown, Q.kCGEventRightMouseDown):
+                    p = Q.CGEventGetLocation(event)
+                    queue.append(("click", int(p.x), int(p.y), "left" if kind == Q.kCGEventLeftMouseDown else "right"))
+                elif kind == Q.kCGEventKeyDown:
+                    queue.append(("key", int(Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode))))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("recorder: event tap: %s", exc)
+            return event
+
+        mask = (Q.CGEventMaskBit(Q.kCGEventLeftMouseDown) | Q.CGEventMaskBit(Q.kCGEventRightMouseDown) | Q.CGEventMaskBit(Q.kCGEventKeyDown))
+        self._tap = Q.CGEventTapCreate(Q.kCGSessionEventTap, Q.kCGHeadInsertEventTap, Q.kCGEventTapOptionListenOnly, mask, tap_cb, None)
+        if not self._tap:
+            logger.error("recorder: macOS refused the event tap (allow Terminal under Privacy & Security > Input Monitoring and Accessibility)")
+            self.stopped_by = "macOS has not allowed watching input yet: System Settings > Privacy & Security > Input Monitoring, switch on Terminal"
+            self._run = False
+            return
+        src = Q.CFMachPortCreateRunLoopSource(None, self._tap, 0)
+        loop = Q.CFRunLoopGetCurrent()
+        Q.CFRunLoopAddSource(loop, src, Q.kCFRunLoopCommonModes)
+        Q.CGEventTapEnable(self._tap, True)
+        while self._run:
+            if time.time() - self.started > MAX_SESSION_S:
+                self.stopped_by = self.stopped_by or "timed out"
+                break
+            Q.CFRunLoopRunInMode(Q.kCFRunLoopDefaultMode, 0.05, False)
+            while queue:
+                ev = queue.pop(0)
+                if ev[0] == "click":
+                    self._on_click(ev[1], ev[2], ev[3])
+                elif ev[1] == 53:                                  # Esc stops, as on Windows
+                    self.stop("Esc", wait=0)
+                else:
+                    self._on_key_name(_MAC_KEY_NAMES.get(ev[1], f"KEY_{ev[1]}"))
+        Q.CGEventTapEnable(self._tap, False)
+        Q.CFRunLoopRemoveSource(loop, src, Q.kCFRunLoopCommonModes)
+        Q.CFMachPortInvalidate(self._tap)
+        self._tap = None
+        if self.steps:
+            self.save_draft()
+
+    def _on_key_name(self, name: str) -> None:
+        self._add({"tool": "Shortcut", "args": {"keys": [name]}, "frac": None, "anchor_png": None, "note": f"press {name}"})
+
     # ── the hook thread ───────────────────────────────────────────────────────
     def _pump(self) -> None:
         """Hooks must be installed on the thread that pumps their messages."""
+        if MAC:
+            return self._pump_mac()
         u = ctypes.windll.user32
         # Without these, ctypes guesses: it narrowed the 64-bit lparam to an int
         # and raised OverflowError on every event, so the rest of the hook chain
@@ -367,8 +448,8 @@ def _forget_draft() -> None:
 async def api_state(request: web.Request) -> web.Response:
     if not available():
         return web.json_response({"available": False, "running": False, "steps": [],
-                                  "why": "Recording needs Windows and the imaging tools "
-                                         "(set up Screen recording first)."})
+                                  "why": "Recording needs PC control and the learning and screen tools: "
+                                         "Settings > PC control & learning installs both."})
     s = current()
     return web.json_response({"available": True, "exists": bool(s), **(s.view() if s else
                               {"running": False, "steps": [], "seconds": 0})})

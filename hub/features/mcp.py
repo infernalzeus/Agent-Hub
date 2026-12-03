@@ -28,6 +28,25 @@ from . import opencode as OCM
 routes = web.RouteTableDef()
 
 
+# The PC-control server for this computer. Code all over the Hub asks for "windows" (the name it has always had); on a
+# Mac that means the Hub's own macOS twin (hub/mac_control/server.py), registered as "mac".
+PC_NAME = "mac" if sys.platform == "darwin" else "windows"
+
+
+def _real(name: str) -> str:
+    return PC_NAME if name == "windows" else name
+
+
+def _server_python(cmd: list) -> Path:
+    """The Python that has the `mcp` package for this server: next to its program on Windows; the program itself when it is a Python."""
+    if not cmd:
+        return Path()
+    first = Path(cmd[0])
+    if first.name.startswith("python"):
+        return first
+    return first.parent / ("python.exe" if os.name == "nt" else "python")
+
+
 def _cfg_path() -> Path:
     return Path(OCM.OPENCODE_CONFIG)
 
@@ -49,12 +68,19 @@ def servers() -> list[dict]:
             i = cmd.index("--exclude-tools")
             excl = cmd[i + 1] if i + 1 < len(cmd) else ""
         exe = cmd[0] if cmd else ""
+        installed = bool(exe) and Path(exe).exists() and all(Path(c).exists() for c in cmd[1:2] if str(c).endswith(".py"))
         out.append({"name": name, "enabled": bool(v.get("enabled", True)), "type": v.get("type", "local"), "command": cmd,
-                    "excluded_tools": [t for t in excl.split(",") if t], "installed": bool(exe) and Path(exe).exists()})
+                    "excluded_tools": [t for t in excl.split(",") if t], "installed": installed, "pc": name == PC_NAME})
     return out
 
 
+def pc_server() -> "dict | None":
+    """This computer's PC-control server entry (Windows MCP on Windows, the Hub's Mac twin on a Mac), or None."""
+    return next((x for x in servers() if x.get("pc")), None)
+
+
 def set_enabled(name: str, enabled: bool) -> dict:
+    name = _real(name)
     cfg = _read()
     m = (cfg.get("mcp") or {}).get(name)
     if m is None:
@@ -86,11 +112,12 @@ async def probe(name: str) -> dict:
     """Start the server just long enough to list its tools, then stop it. Nothing is clicked, typed or opened."""
     import asyncio
     import subprocess
+    name = _real(name)
     m = ((_read().get("mcp")) or {}).get(name)
     if not m:
         raise KeyError(name)
     cmd = m.get("command") or []
-    py = Path(cmd[0]).parent / "python.exe"
+    py = _server_python(cmd)
     if not py.exists():
         raise FileNotFoundError("cannot find the server's Python next to its program")
     env = {k: str(v) for k, v in (m.get("environment") or {}).items()}
@@ -190,13 +217,14 @@ def stop_kept() -> None:
 
 async def call_tool(name: str, tool: str, args: dict, timeout: int = 90) -> dict:
     """Invoke one configured local MCP tool: through a kept-open session when that is on, else a one-shot client process."""
+    name = _real(name)
     m = ((_read().get("mcp")) or {}).get(name)
     if not m:
         raise KeyError(name)
     if not bool(m.get("enabled", True)):
         raise PermissionError(f"{name} MCP is switched off")
     cmd = m.get("command") or []
-    py = Path(cmd[0]).parent / "python.exe" if cmd else Path()
+    py = _server_python(cmd)
     if not py.exists():
         raise FileNotFoundError("cannot find the MCP server Python")
     env = {k: str(v) for k, v in (m.get("environment") or {}).items()}

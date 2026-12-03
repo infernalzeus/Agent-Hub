@@ -2433,34 +2433,40 @@ function ytdlDisconnectWs() {
   const mcpWire    = document.getElementById('mcp-wire');
   let windowsMcp = null;
 
+  const PC_CONTROL_HERE = __PC_CONTROL__;      // false on a Mac or Linux: PC control drives Windows only (hub/platforms.py); the button stays and says so
   function paintMcp(server) {
     windowsMcp = server || null;
     const usable = !!(server && server.installed);
     const on = !!(usable && server.enabled);
-    mcpWire.disabled = !usable;
+    mcpWire.disabled = false;                   // a click on a not-installed one says how to add it, instead of doing nothing
     mcpWire.classList.toggle('on', on);
     mcpWire.classList.toggle('off', !on);
-    mcpWire.title = usable ? `PC control: ${on ? 'ON — TALK can control this PC' : 'OFF'}` : 'PC control is not installed';
+    mcpWire.title = usable ? `PC control: ${on ? 'ON — TALK can control this PC' : 'OFF'}`
+                           : (PC_CONTROL_HERE ? 'PC control is not installed: click for how to add it' : 'PC control is not available on this computer');
     mcpWire.setAttribute('aria-label', mcpWire.title);
   }
   async function syncMcp() {
     try {
       const data = await (await fetch('/api/mcp', {cache:'no-store'})).json();
-      paintMcp((data.servers || []).find(s => s.name === 'windows'));
+      paintMcp((data.servers || []).find(s => s.pc || s.name === 'windows'));
     } catch (e) { paintMcp(null); }
   }
   mcpWire.onclick = async () => {
-    if (!windowsMcp || !windowsMcp.installed) return;
+    if (!windowsMcp || !windowsMcp.installed) {
+      toast(PC_CONTROL_HERE ? 'PC control is not installed yet. Settings > Tools > PC control > INSTALL adds it.'
+                            : 'PC control is not available on this computer.', 'err');
+      return;
+    }
     const on = !windowsMcp.enabled;
     mcpWire.disabled = true;
     try {
       const res = await fetch('/api/mcp/windows/enabled', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({enabled:on})});
       if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
-      const confirmed = (data.servers || []).find(s => s.name === 'windows');
+      const confirmed = (data.servers || []).find(s => s.pc || s.name === 'windows');
       paintMcp(confirmed);
       if (confirmed) window.dispatchEvent(new CustomEvent('hub-log', {detail:{kind:'hub', text:'MCP / PC control ' + (confirmed.enabled ? 'ON' : 'OFF')}}));
-      toast(on ? 'PC control ON — TALK can now open Edge, YouTube, and web searches. New OpenCode and Mission workspaces get Windows MCP.' : 'PC control OFF — TALK, new OpenCode chats, and new Mission workspaces cannot control this PC.');
+      toast(on ? 'PC control ON — TALK can now open apps, Edge, YouTube and web searches. New OpenCode and Mission workspaces get PC control.' : 'PC control OFF — TALK, new OpenCode chats, and new Mission workspaces cannot control this computer.');
     } catch (e) { window.dispatchEvent(new CustomEvent('hub-log', {detail:{kind:'hub', text:'MCP / PC control could not change: ' + (e.message || e), err:true}})); toast('PC control could not change: ' + (e.message || e), 'err'); await syncMcp(); }
   };
 
@@ -2633,7 +2639,21 @@ def _render_menu() -> str:
         aid: {"name": cfg["name"], "emoji": cfg["emoji"], "pinned": cfg.get("pinned", False)}
         for aid, cfg in APPS.items()
     })
-    shortcuts_json = json.dumps(SHORTCUTS)
+    def _pc_control_here() -> bool:
+        try:
+            from . import platforms as _PF
+            return _PF.supports("pc_control")
+        except Exception:  # noqa: BLE001
+            return True
+    shortcuts = list(SHORTCUTS)
+    try:                                       # the shared drive saved in Settings (Files) is the File Browser card's SMB button
+        from . import locations as _LOC
+        href = _LOC.share_href(_LOC.get("smb_share") or "")
+        if href and not any(x.get("name") == "SMB" for x in shortcuts):
+            shortcuts.append({"name": "SMB", "emoji": "\U0001F5C2\uFE0F", "href": href, "title": "Open the shared drive"})
+    except Exception:  # noqa: BLE001 - a shortcut must never stop the page
+        pass
+    shortcuts_json = json.dumps(shortcuts)
     return (_HTML
             .replace("__PICKER_JS__", _PICKER)
             .replace("__HOME_BOARD_JS__", _HOME_BOARD_JS).replace("__HOME_PANELS_JS__", _HOME_PANELS_JS)
@@ -2646,6 +2666,7 @@ def _render_menu() -> str:
             .replace("__APPS_JSON__", apps_json)
             .replace("__APP_LIST_JSON__", json.dumps(app_list).replace("</", "<\\/"))
             .replace("__SHORTCUTS_JSON__", shortcuts_json)
+            .replace("__PC_CONTROL__", "true" if _pc_control_here() else "false")
             .replace("__SETUP_LINK__", _setup_link()))
 
 

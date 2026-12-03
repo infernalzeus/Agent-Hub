@@ -27,6 +27,7 @@ from aiohttp import web
 
 routes = web.RouteTableDef()
 WIN = sys.platform == "win32"
+MAC = sys.platform == "darwin"          # the same functions on a Mac come from screen_mac.py (one protocol, two implementations)
 _SKIP_TITLES = {"Program Manager", "Settings", "Windows Input Experience", "Microsoft Text Input Application", "NVIDIA GeForce Overlay"}
 
 
@@ -38,6 +39,9 @@ def _local(request: web.Request) -> None:
 # ---- the Windows API ----------------------------------------------------------------------------------------------------------------
 def list_windows() -> "list[dict]":
     """The windows a person would call open: visible, titled, not a tool window, not hidden by the system, not tiny. Newest focus first is the order Windows gives them."""
+    if MAC:
+        from . import screen_mac as _M
+        return _M.list_windows()
     if not WIN:
         return []
     from ctypes import wintypes as wt
@@ -109,6 +113,9 @@ def find_window(query: str) -> "dict | None":
 
 def window_rect(hwnd: int) -> "tuple[int, int, int, int] | None":
     """(x, y, width, height) of a window on the screen, or None."""
+    if MAC:
+        from . import screen_mac as _M
+        return _M.window_rect(hwnd)
     if not WIN:
         return None
     from ctypes import wintypes as wt
@@ -123,6 +130,9 @@ def window_rect(hwnd: int) -> "tuple[int, int, int, int] | None":
 def capture(hwnd: int, max_w: int = 1000, quality: int = 80) -> "tuple[bytes, str] | None":
     """A picture of one window: (bytes, content type), or None when it is gone or minimised. Asks the window to draw itself (PrintWindow, full content), so another window in front of it
     does not matter; the picture is scaled down inside GDI before it is read."""
+    if MAC:
+        from . import screen_mac as _M
+        return _M.capture(hwnd, max_w, quality)
     if not WIN:
         return None
     from ctypes import wintypes as wt
@@ -179,6 +189,9 @@ def capture(hwnd: int, max_w: int = 1000, quality: int = 80) -> "tuple[bytes, st
 
 def click(hwnd: int, fx: float, fy: float) -> bool:
     """A left click at a place in the window given as fractions of its width and height. Brings the window forward first."""
+    if MAC:
+        from . import screen_mac as _M
+        return _M.click(hwnd, fx, fy)
     if not WIN or not (0 <= fx <= 1 and 0 <= fy <= 1):
         return False
     from ctypes import wintypes as wt
@@ -223,6 +236,9 @@ def _send(inputs) -> None:
 
 def type_into(hwnd: int, text: str = "", key: str = "", ctrl: bool = False) -> bool:
     """Type text (as Unicode characters) or press one special key in a window, after bringing it forward. Used only from a panel with CLICKS switched on."""
+    if MAC:
+        from . import screen_mac as _M
+        return _M.type_into(hwnd, text, key, ctrl)
     if not WIN or not ctypes.windll.user32.IsWindow(hwnd) or ctypes.windll.user32.IsIconic(hwnd):
         return False
     if not text and key not in _KEYS and not (ctrl and len(key) == 1):
@@ -249,6 +265,9 @@ def type_into(hwnd: int, text: str = "", key: str = "", ctrl: bool = False) -> b
 
 def wheel(hwnd: int, fx: float, fy: float, delta: int) -> bool:
     """Scroll the wheel over a place in the window (fractions of its size); positive delta scrolls up."""
+    if MAC:
+        from . import screen_mac as _M
+        return _M.wheel(hwnd, fx, fy, delta)
     if not WIN or not (0 <= fx <= 1 and 0 <= fy <= 1):
         return False
     from ctypes import wintypes as wt
@@ -265,11 +284,17 @@ def wheel(hwnd: int, fx: float, fy: float, delta: int) -> bool:
 
 def foreground() -> int:
     """The window in front right now (0 when there is none, or not on Windows)."""
+    if MAC:
+        from . import screen_mac as _M
+        return _M.foreground()
     return int(ctypes.windll.user32.GetForegroundWindow() or 0) if WIN else 0
 
 
 def desktop_locked() -> bool:
     """True when the screen is locked or showing a secure screen: the desktop a program is allowed to read is then not the one a person sees, and every window reads as empty."""
+    if MAC:
+        from . import screen_mac as _M
+        return _M.desktop_locked()
     if not WIN:
         return False
     user32 = ctypes.windll.user32
@@ -283,6 +308,9 @@ def desktop_locked() -> bool:
 def focus(hwnd: int) -> bool:
     """Bring a window to the front and say whether it is there. Windows refuses a background program's request to take the front (the foreground lock): a synthetic Alt press and release,
     which is how any automation lifts that, is tried when the plain request did not work."""
+    if MAC:
+        from . import screen_mac as _M
+        return _M.focus(hwnd)
     if not WIN:
         return False
     user32 = ctypes.windll.user32
@@ -305,7 +333,16 @@ def focus(hwnd: int) -> bool:
 @routes.get("/api/windows")
 async def api_windows(request: web.Request) -> web.Response:
     _local(request)
-    return web.json_response({"supported": WIN, "windows": await asyncio.to_thread(list_windows)})
+    if MAC:
+        from . import screen_mac as _M
+        if not _M.available():
+            return web.json_response({"supported": False, "windows": [], "why": "Screen mirror on a Mac needs PC control installed: Settings > Tools > PC control > INSTALL."})
+        wins = await asyncio.to_thread(list_windows)
+        note = ("" if any(w["title"] != w["exe"] for w in wins) else
+                "Window titles appear once Terminal is allowed under System Settings > Privacy & Security > Screen Recording.")
+        return web.json_response({"supported": True, "windows": wins, "why": note})
+    return web.json_response({"supported": WIN, "windows": await asyncio.to_thread(list_windows),
+                              "why": "" if WIN else "Screen mirror is not available on this computer yet."})
 
 
 @routes.get("/api/windows/find")
@@ -539,7 +576,8 @@ function loadCfg(){let c=Object.assign({},defaults);const saved=localStorage.get
   cfg=c;['fps','det','qual','zoom'].forEach(k=>{$(k).value=cfg[k];});}
 function saveCfg(){try{localStorage.setItem(cfgKey(),JSON.stringify(cfg));}catch(e){}}
 async function list(){const j=await (await fetch('/api/windows')).json();const s=$('pick');s.replaceChildren();
-  if(!j.supported){$('note').textContent='Windows can be shown on Windows only.';return;}
+  if(!j.supported){$('note').textContent=j.why||'Screen mirror is not available on this computer.';return;}
+  if(j.why)$('note').textContent=j.why;
   j.windows.forEach(w=>{const o=document.createElement('option');o.value=w.id;o.textContent=w.title.slice(0,48)+'  ('+w.exe.replace('.exe','')+')'+(w.minimised?'  - minimised':'');s.append(o);});
   if(!cur&&q.get('q')){const f=await (await fetch('/api/windows/find?q='+encodeURIComponent(q.get('q')))).json();if(f.window)cur=String(f.window.id);}
   if(!cur&&j.windows.length)cur=String(j.windows[0].id);s.value=cur;

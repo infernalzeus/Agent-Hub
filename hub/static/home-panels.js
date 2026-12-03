@@ -15,7 +15,7 @@
   };
   var PANELS = {
     attention: { title: 'NEEDS ATTENTION', wide: true, icon: 'M12 3 2.5 20h19L12 3Zm0 6v5m0 3v.01' },
-    runs: { title: 'RUNS', icon: 'M5 4l14 8-14 8V4Z' },
+    runs: { title: 'MISSION RUNS', icon: 'M5 4l14 8-14 8V4Z' },
     sessions: { title: 'SESSIONS', icon: 'M4 5h16v10H4zM8 19h8M12 15v4' },
     health: { title: 'HEALTH', icon: 'M3 12h4l2-6 4 12 2-6h6' },
     usage: { title: 'CLAUDE CODE USAGE', icon: 'M5 20V11M12 20V4M19 20v-6' }

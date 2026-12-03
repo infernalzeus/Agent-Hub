@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+from urllib.parse import quote
 import shutil
 import sys
 import tempfile
@@ -80,8 +81,8 @@ REGISTRY = [
          purpose="Folders holding your git projects. Missions work on copies of these."),
     dict(key="work_dir", label="Missions work folder", group="MISSIONS", kind="folder", required=True, restart=True,
          purpose="Private working copies. APPLY merges into your project; DISCARD deletes the copy."),
-    dict(key="opencode_home", label="OpenCode install folder", group="MISSIONS", kind="folder", required=True, restart=True,
-         purpose="Where OpenCode (the agent runtime) is installed: its exe and opencode.json."),
+    dict(key="opencode_home", label="OpenCode install folder", group="MISSIONS", kind="folder", required=False, restart=True,
+         purpose="Where OpenCode is installed when you install it from the Hub (optional: Claude Code or Codex can run missions instead), and where PC control is registered (opencode.json)."),
     dict(key="wiki_root", label="Second brain", group="PROJECTS", kind="folder", required=False, restart=True,
          purpose="Optional notes about your projects, read for context and never written to."),
     dict(key="dl_audio", label="YouTube audio downloads", group="FILES", kind="folder", required=False, restart=True,
@@ -97,7 +98,7 @@ REGISTRY = [
     dict(key="file_root", label="File Browser root", group="FILES", kind="folder", required=False, restart=True,
          purpose="The top of what File Browser can see."),
     dict(key="smb_share", label="Shared drive", group="FILES", kind="share", required=False, restart=False,
-         purpose="Optional Windows share offered as a header shortcut."),
+         purpose="Optional shared drive (\\\\server\\share or smb://server/share), shown as a button on the File Browser card."),
     dict(key="tailscale_exe", label="Tailscale program", group="TOOLS", kind="file", required=False, restart=True,
          purpose="Used for the phone inbox. Found automatically on PATH when possible."),
     dict(key="yt_python", label="Python that has yt-dlp", group="TOOLS", kind="file", required=False, restart=True,
@@ -285,15 +286,30 @@ def validate_source(s: dict) -> dict:
     return {"level": "ok" if (p / ".git").exists() else "warn", "msg": "git repo" if (p / ".git").exists() else "not a git repo (missions need one)"}
 
 
+def share_href(value: str) -> str:
+    """A shared drive as the link a browser opens: \\\\server\\share\\dir (Windows) or smb://server/share/dir (Mac) become
+    smb://server/share/dir. "" when it is neither."""
+    v = str(value or "").strip()
+    if v.lower().startswith("smb://"):
+        parts = [x for x in v[6:].split("/") if x]
+    elif v.startswith("\\\\"):
+        parts = [x for x in v[2:].split("\\") if x]
+    else:
+        return ""
+    if len(parts) < 2 or any(x in (".", "..") or any(c in x for c in '\r\n"<>|?*') for x in parts):
+        return ""
+    return "smb://" + "/".join(quote(x) for x in parts)          # a space in a share name is %20 in the link
+
+
 def validate(key: str, value) -> dict:
     meta = _BY_KEY.get(key)
     if not meta:
         return {"level": "error", "msg": "unknown location"}
     if meta["kind"] == "share":
         v = str(value or "").strip()
-        ok = not v or (v.startswith("\\\\") and len(v[2:].split("\\")) >= 2)
+        ok = not v or bool(share_href(v))
         return {"level": "ok" if ok else "error",
-                "msg": "optional Windows share" if ok else "use a Windows UNC path: \\\\server\\share"}
+                "msg": "optional shared drive" if ok else "use \\\\server\\share (Windows) or smb://server/share (Mac)"}
     if meta["kind"] == "sources":
         if not isinstance(value, list) or (meta["required"] and not value):
             return {"level": "warn" if isinstance(value, list) else "error", "msg": "add at least one project folder"}

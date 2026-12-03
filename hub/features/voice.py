@@ -27,6 +27,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import subprocess
 import tempfile
 import time
@@ -67,34 +68,34 @@ ACTIONS = {
     "open_address": {"desc": "Open an app the hub has ingested through the address Windows registered for it (for example obsidian://), checking a window appears.", "args": "name", "confirm": False},
     "ingest_installed": {"desc": "Read an installed Electron app's own files (with REA) to see what it exposes; changes nothing and offers the result for review.", "args": "name", "confirm": False},
     "ingest_app": {"desc": "Ingest a web app from a git URL so the hub can run it (starts an ingest ask that waits for review).", "args": "url", "confirm": True},
-    "pc_control": {"desc": "Switch PC control (Windows MCP: click, type, screenshots, apps, clipboard for OpenCode agents) on or off.", "args": "state: on|off", "confirm": False},
+    "pc_control": {"desc": "Switch PC control (click, type, apps on this computer, for TALK and OpenCode agents) on or off.", "args": "state: on|off", "confirm": False},
     "ytdl_download": {"desc": "Download a video or audio with the Hub's own downloader (Media Vault, yt-dlp) after the user says yes. Use for download requests; never click through a web page for this.", "args": "url, format (video|audio), title", "confirm": True},
     "pc_steps": {"desc": "Do a task on a web page or in an app from discrete steps the user gave (go to, click, type, press, expect), checking each step on screen. Offered after the user writes 'steps: ...', never chosen by a model.", "args": "steps, request", "confirm": True},
     "pc_path": {"desc": "Press a short, shown path of controls in a Windows app (for example open its navigation, then the item asked for), checking each step. Offered by the PC pipeline, never chosen by a model.", "args": "app, then, request, steps", "confirm": True},
     "pc_direct": {"desc": "Carry out a bounded PC command directly: open Edge, YouTube, Google, or a web search. PC control must be on.", "args": "kind, value (optional)", "confirm": False},
     "media": {"desc": "Pause, resume, skip to the next song or go back, through the Windows media session, whatever player is open. Rules only.", "args": "command: pause|play|next|previous", "confirm": False},
-    "desktop_task": {"desc": "Do something INSIDE an installed Windows app on this PC - play a song or a playlist, open a page, search, press a control. It opens the app, works it step by step from its real controls, checks the result (for music: that Windows says it is playing) and keeps what worked as a routine. Use it for any such request; never say you cannot control an app.", "args": "app (the installed app's name), goal (what to do inside it, in the user's words)", "confirm": False},
-    "pc_app": {"desc": "Open a named Windows application through the Windows MCP App tool and learn its launch routine. 'then' is the rest of the request, if the sentence asked for something inside the app as well.", "args": "app, request, then", "confirm": False},
+    "desktop_task": {"desc": "Do something INSIDE an installed app on this computer - play a song or a playlist, open a page, search, press a control. It opens the app, works it step by step from its real controls, checks the result (for music: that the system says it is playing) and keeps what worked as a routine. Use it for any such request; never say you cannot control an app.", "args": "app (the installed app's name), goal (what to do inside it, in the user's words)", "confirm": False},
+    "pc_app": {"desc": "Open a named application on this computer through the PC-control App tool and learn its launch routine. 'then' is the rest of the request, if the sentence asked for something inside the app as well.", "args": "app, request, then", "confirm": False},
     # The three ways the half of a request that lives inside another app's window
     # can be finished. Each is offered by pc_app's own answer, never chosen by a
     # model, and each needs a yes: they move a real mouse on a real desktop.
     "pc_do": {"desc": "Click a named element in an app's window, after the user agreed to it, and keep it as a routine.", "args": "app, then, request, name, control, window", "confirm": True},
     "pc_pick": {"desc": "List the matching things on screen when more than one could have been meant.", "args": "app, then", "confirm": False},
     "pc_record": {"desc": "Start recording so the user can demonstrate the step the hub could not work out.", "args": "then", "confirm": True},
-    "pc_task": {"desc": "Use a fresh OpenCode Quick Chat with Windows MCP to carry out an explicit desktop request.", "args": "text, state (optional: on)", "confirm": False},
+    "pc_task": {"desc": "Use a fresh OpenCode Quick Chat with PC control to carry out an explicit desktop request.", "args": "text, state (optional: on)", "confirm": False},
     "mcp_status": {"desc": "Report which MCP servers OpenCode has configured, and what that means the assistant can and cannot do.", "args": "", "confirm": False},
     "list_projects": {"desc": "List the project folders the hub knows.", "args": "", "confirm": False},
     "list_agents": {"desc": "List the agents (personas) and what each does.", "args": "", "confirm": False},
 }
 def limits() -> list:
     from . import mcp as MCP
-    win = next((x for x in MCP.servers() if x["name"] == "windows"), None)
+    win = MCP.pc_server()
     if not win:
-        pc = "Control the rest of the PC: NOT possible; no MCP server is configured. It would need a Windows MCP server installed for OpenCode and the user's approval."
+        pc = "Control the rest of the PC: NOT possible; no MCP server is configured. It would need PC control installed (Settings > Tools > PC control > INSTALL) and the user's approval."
     elif not win["installed"]:
-        pc = "Control the rest of the PC: NOT possible; a Windows MCP entry exists but its program is missing."
+        pc = "Control the rest of the PC: NOT possible; a PC-control entry exists but its program is missing."
     elif not win["enabled"]:
-        pc = ("Control the rest of the PC: currently OFF. Windows MCP is installed and can be switched on with pc_control (needs a yes); until then, say that PC control "
+        pc = ("Control the rest of the PC: currently OFF. PC control is installed and can be switched on with pc_control (needs a yes); until then, say that PC control "
               "is off and offer to switch it on. Never say you are unable to control an app.")
     else:
         pc = ("Control the rest of the PC: ON. You CAN work inside any installed app (play music, open a playlist, search, press controls): use the desktop_task action "
@@ -294,16 +295,21 @@ def _direct_pc_request(text: str) -> dict | None:
     """Recognise only bounded, launch-only TALK commands. Complex GUI work stays with MCP/Quick Chat."""
     t = _clean(text)
     # More specific actions must precede a generic "open YouTube" match.
+    t = re.sub(r"\s*,\s*", " and ", t)                      # "open youtube, search X, play the first" reads as one chain
     patterns = (
-        r"\b(?:search(?: (?:on|in))? youtube(?: for)?|search youtube for|open youtube (?:and|then) search(?: for)?)\s+(.+)",
+        r"\b(?:search(?: (?:on|in))? youtube(?: for)?|search youtube for|open youtube (?:and |then )*search(?: for)?)\s+(.+)",
         r"\byoutube\s+(?:search|search for)\s+(.+)",
+        # the YouTube part after the query: "search for trick2g on youtube (and play the first video)"
+        r"\bsearch(?: for)?\s+(.+?)\s+(?:on|in) youtube\b(.*)",
     )
     for pattern in patterns:
         m = re.search(pattern, t)
         if m and len(m.group(1).strip()) >= 2:
             query = m.group(1).strip()
+            if m.lastindex and m.lastindex >= 2 and m.group(2).strip():
+                query = query + " " + m.group(2).strip()          # the rest goes through the same "and then ..." split below
             # "search X and open the latest video": the second half is a separate request, not part of the query.
-            tail = re.match(r"^(.+?)\s+(?:and then|then|and)\s+((?:open|play|click|watch|download|go to|show|select|pick|press)\b.*)$", query)
+            tail = re.match(r"^(.+?)\s+(?:and then|then|and)\s+((?:open|play|click|watch|download|go to|show|select|pick|press|start)\b.*)$", query)
             then = ""
             if tail:
                 query, then = tail.group(1).strip(), tail.group(2).strip()
@@ -340,7 +346,18 @@ def _edge_executable() -> Path | None:
     return Path(found) if found else None
 
 
+def browser_name() -> str:
+    """The browser the Hub opens pages in, by its app name (what PC control reads and presses): Edge when it is installed, else Safari on a Mac."""
+    if sys.platform == "darwin" and not Path("/Applications/Microsoft Edge.app").exists():
+        return "Safari"
+    return "Microsoft Edge"
+
+
 def _launch_edge(url: str | None = None) -> None:
+    if sys.platform == "darwin":                  # a Mac: the same browser every time, so what is learned in it can be replayed
+        subprocess.Popen(["open", "-a", browser_name(), *([url] if url else [])],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+        return
     executable = _edge_executable()
     if executable:
         subprocess.Popen([str(executable), *( [url] if url else [] )], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
@@ -439,7 +456,7 @@ async def run_action(aid: str, args: dict) -> dict:
         if aid == "mcp_status":
             s = _mcp_servers()
             if not s:
-                return {"say": "No MCP servers are configured for OpenCode. So I can work inside the hub and its asks, but I can't control other programs or files on this PC. A Windows MCP server would add that, and I'd need your approval to install it."}
+                return {"say": "No MCP servers are configured for OpenCode. So I can work inside the hub and its asks, but I can't control other programs or files on this PC. PC control (Settings > Tools) would add that, and I'd need your approval to install it."}
             names = ", ".join(f"{k}{'' if v.get('enabled', True) else ' (switched off)'}" for k, v in s.items())
             extra = " Say enable PC control to switch it on." if any(not v.get("enabled", True) for v in s.values()) else ""
             return {"say": f"OpenCode has {len(s)} MCP server{'s' if len(s) != 1 else ''}: {names}. I can report on them and switch PC control on or off, but not add or change servers.{extra}"}
@@ -496,8 +513,8 @@ async def run_action(aid: str, args: dict) -> dict:
         if aid == "pc_record":
             from . import machine_recorder as REC
             if not REC.available():
-                return {"say": "Recording needs Windows and the imaging tools. Set up Screen recording "
-                               "in Setup tools first, then ask me again."}
+                return {"say": "Recording needs PC control and the learning and screen tools: Settings > Tools installs both. "
+                               "Then ask me again."}
             if REC.current() and REC.current().running:
                 return {"say": "A recording is already running — stop or discard it just below, "
                                "then ask me again."}
@@ -514,7 +531,7 @@ async def run_action(aid: str, args: dict) -> dict:
             from . import mcp as MCP
             if str(args.get("state") or "").lower() == "on":
                 MCP.set_enabled("windows", True)
-            win = next((x for x in MCP.servers() if x["name"] == "windows"), None)
+            win = MCP.pc_server()
             if not win or not win["installed"]:
                 return {"say": "PC control is not installed."}
             if not win["enabled"]:
@@ -525,7 +542,15 @@ async def run_action(aid: str, args: dict) -> dict:
                 return {"say": "Opening Edge."}
             if kind == "url" and value.startswith("https://"):
                 _launch_edge(value)
-                return {"say": "Opening " + str(args.get("label") or "that page") + " in Edge."}
+                then = str(args.get("then") or "").strip()
+                if then:
+                    # "...and play the first video": the browser's own page, worked by the PC agent like any app. A success is
+                    # kept as a routine (browser + what was asked), so the next time it replays instead of thinking again.
+                    from . import pc_control as PC
+                    await asyncio.sleep(3.0)                         # the page has to load before its controls can be read
+                    got = await PC.after(PC.canonical_app_name(browser_name()), then, str(args.get("request") or then))
+                    return {**got, "say": got.get("say") or f"Opened {args.get('label') or 'the page'}."}
+                return {"say": "Opening " + str(args.get("label") or "that page") + " in " + browser_name() + "."}
             return {"say": "I can directly open Edge, YouTube, Google, or a web search. For other PC work, I will use the PC agent."}
         if aid == "pc_task":
             from . import mcp as MCP
@@ -536,7 +561,7 @@ async def run_action(aid: str, args: dict) -> dict:
             if str(args.get("state", "")).lower() == "on":
                 MCP.set_enabled("windows", True)
                 await OCM.OC.stop_project(OCM.SCRATCH_SLUG)
-            win = next((x for x in MCP.servers() if x["name"] == "windows"), None)
+            win = MCP.pc_server()
             if not win or not win["installed"]:
                 return {"say": "PC control is not installed."}
             if not win["enabled"]:
@@ -546,7 +571,7 @@ async def run_action(aid: str, args: dict) -> dict:
             if not (status and status < 400 and isinstance(session, dict)):
                 return {"say": "I could not start a Quick Chat for that PC task."}
             sid = session.get("id") or session.get("sessionID")
-            prompt = {"parts": [{"type": "text", "text": "Use the Windows MCP tools to fulfil this explicit desktop request. Do not edit project files. Briefly report what you did.\n\nREQUEST: " + task}]}
+            prompt = {"parts": [{"type": "text", "text": "Use the PC-control MCP tools to fulfil this explicit desktop request. Do not edit project files. Briefly report what you did.\n\nREQUEST: " + task}]}
             status, _ = await rt._api("POST", f"session/{sid}/prompt_async", json=prompt, timeout=15)
             if not status or status >= 400:
                 asyncio.create_task(rt._api("POST", f"session/{sid}/message", json=prompt, timeout=1800))
@@ -771,7 +796,23 @@ async def _llm(text: str, history: list, mission_id: "str | None") -> "dict | No
     global _LLM_WHY
     _LLM_WHY = "empty"
     from . import missions as _M
+    from . import chat_engine as CE
+    cli = await CE.action_cli()                                       # Claude Code / Codex: chosen, or the only model here
+    if cli:
+        msgs0 = _SYSTEM + capabilities_text() + "\n\nHUB STATE:\n" + snapshot(mission_id) + machine_text() + _memory_text(text)
+        try:
+            j = await CE.ask_json(cli, msgs0, history or [], text, _schema())
+        except Exception as exc:  # noqa: BLE001
+            logger.info("voice: %s failed: %s", cli, exc)
+            _LLM_WHY = "cli:" + str(exc)[:200]
+            return None
+        if j and (str(j.get("say") or "").strip() or str(j.get("action") or "none") != "none"):
+            return j
+        return None
     chain = [x for x in agent_knowledge.model_chain(None, None) if x.startswith("ollama/")]
+    extra = await CE.local_chat_model()                               # any chat model pulled here, not only the Hub's default one
+    if extra and "ollama/" + extra not in chain:
+        chain.append("ollama/" + extra)
     # Conversation wants an answer in seconds: a model on this PC that is small enough to load quickly goes first.
     chain.sort(key=lambda m: "32k" not in m and "e4b" not in m and "e2b" not in m)
     own = agent_knowledge.helper_model("smith")                                  # the model you chose for Smith on the Agency page goes first
@@ -1117,7 +1158,7 @@ async def _chat(text: str, history: "list | None" = None, mission_id: "str | Non
         act = asked.get("action")
         if act and act[0] == "pc_direct":
             from . import mcp as MCP
-            win = next((x for x in MCP.servers() if x["name"] == "windows"), None)
+            win = MCP.pc_server()
             if not (win and win["enabled"]):
                 return _reply(asked["say"].split(":")[0] + ". PC control is off, so I did not open it. "
                               "Switch on the wireframe PC button beside TALK and ask again.", None, "rules", heard)
@@ -1137,15 +1178,16 @@ async def _chat(text: str, history: "list | None" = None, mission_id: "str | Non
     direct = None if mention else _direct_pc_request(text)
     if direct:
         from . import mcp as MCP
-        win = next((x for x in MCP.servers() if x["name"] == "windows"), None)
+        win = MCP.pc_server()
         wants_on = bool(re.search(r"\b(?:enable|start|activate|turn on|switch on)\s+(?:pc control|mcp)\b", t))
         if win and (win["enabled"] or wants_on):
             if wants_on:
                 direct["state"] = "on"
                 return _reply("Turning PC control on and carrying that out directly.", ("pc_direct", direct), "rules", heard)
             rest = direct.get("then") or ""
-            if rest:                            # never drop the second half silently
-                return _reply(f"Carrying out the first part. I can't do the rest yet: {rest}.", ("pc_direct", direct), "rules", heard)
+            direct["request"] = text
+            if rest:                            # the second half goes to the PC agent, which works the page and keeps what worked as a routine
+                return _reply(f"Opening it, then: {rest}.", ("pc_direct", direct), "rules", heard)
             return _reply("Carrying that out directly.", ("pc_direct", direct), "rules", heard)
         return _reply("PC control is off. Switch on the wireframe PC button beside TALK, then I can directly open Edge, YouTube, Google, or a web search.", None, "rules", heard)
     task = PC.classify_request(text) or mention
@@ -1168,7 +1210,7 @@ async def _chat(text: str, history: "list | None" = None, mission_id: "str | Non
             return understood
     if task and task["kind"] == "launch_app":
         from . import mcp as MCP
-        win = next((x for x in MCP.servers() if x["name"] == "windows"), None)
+        win = MCP.pc_server()
         if win and win["enabled"]:
             # The sentence often carries a second request - "open Apple Music AND
             # PLAY the ADHD playlist". Opening is a call and happens now; the
@@ -1186,7 +1228,7 @@ async def _chat(text: str, history: "list | None" = None, mission_id: "str | Non
         return _reply("PC control is off. Switch on the wireframe PC button beside TALK, then ask me to open the application.", None, "rules", heard)
     if re.search(r"\b(open|launch|start)\b.*\b(chrome|firefox|notepad)\b", t):
         from . import mcp as MCP
-        win = next((x for x in MCP.servers() if x["name"] == "windows"), None)
+        win = MCP.pc_server()
         wants_on = bool(re.search(r"\b(?:enable|turn on|switch on)\s+(?:pc control|mcp)\b", t))
         if (win and win["enabled"]) or wants_on:
             say = "I will switch PC control on and hand that to a fresh Quick Chat." if wants_on else "I will hand that to a fresh Quick Chat with PC control."
@@ -1237,13 +1279,14 @@ async def _chat(text: str, history: "list | None" = None, mission_id: "str | Non
                 info = (await run_action("mission_info", args))["say"]
                 return _reply("Opening it. " + info, action, "model", heard)
             return _reply(say, action, "model", heard)
-        if _LLM_WHY == "unavailable":
+        if _LLM_WHY.startswith("cli:"):
+            return _reply(_LLM_WHY[4:], None, "rules", heard)
+        if _LLM_WHY == "unavailable" or not await _any_model_here():
             # Say which thing is missing. "Gave nothing usable" read as the model
             # being bad at the question, when the model was simply not running.
-            return _reply("I can't hold an open conversation right now: the local model isn't running "
-                          "and I couldn't start it. Everything that doesn't need it still works \u2014 "
-                          "opening apps, the weather and the time, your asks, missions and automations.",
-                          None, "rules", heard)
+            from . import chat_engine as _CE
+            return _reply("I can't hold an open conversation yet: no model is set up to answer. Opening pages, the weather and the time "
+                          "still work. " + _CE.nothing_message(), None, "rules", heard)
         return _reply("My language model didn't give me anything I could use for that. I can still open pages, say what's waiting, or start an ask. Try asking again, or say what you'd like to do.", None, "rules", heard)
     return _reply("I did not catch a command. Try 'open missions', 'status' or 'new ask to write a post'.", None, "rules", heard)
 
@@ -1408,6 +1451,15 @@ class _AsBody:
         return self.b
 
 
+async def _any_model_here() -> bool:
+    """Is there anything at all that could answer: a local chat model, Claude Code or Codex?"""
+    from . import chat_engine as CE
+    try:
+        return bool(await CE.local_chat_model() or CE.available_cli())
+    except Exception:  # noqa: BLE001
+        return True
+
+
 async def _is_plain_conversation(b: dict, text: str, speaker: str) -> bool:
     """True only for talk the quick lane can answer well: Smith, no pending question, no dashboard command, no app or PC task, no routine, nothing the router would act on."""
     if speaker != "smith" or b.get("pending") or len(text.split()) < 3:
@@ -1447,19 +1499,29 @@ async def api_stream(request: web.Request) -> web.StreamResponse:
     async def send(d: dict) -> None:
         await resp.write((json.dumps(d) + "\n").encode("utf-8"))
     try:
-        from . import fast_chat as FC
-        model = await FC.pick_model() if await _is_plain_conversation(b, text, speaker) else None
+        from . import chat_engine as CE, fast_chat as FC
+        eng = CE.engine()                                           # the person's choice under Agency > Chat answers by
+        plain = await _is_plain_conversation(b, text, speaker)
+        if plain and eng in CE.CLI:
+            model = eng                                             # their signed-in Claude Code or Codex answers
+        else:
+            model = await CE.local_chat_model() if plain and CE.local_lane_allowed() else None
+            if plain and not model and eng == "follow":
+                model = next(iter(CE.available_cli()), None)        # no local model here: Claude Code or Codex, if one is installed
         if not model:
             full = await api_chat(_AsBody(b))                       # the long route, exactly as before
             await send({"t": "result", "data": json.loads(full.text)})
             await resp.write_eof()
-            return
+            return resp
         from . import binning as BIN, talk_agents as TA
         _settle_outcomes(text)
         BIN.verdict_on_last(text)
         t0, said = time.time(), []
         try:
-            async for sentence in FC.stream(text, b.get("history") if isinstance(b.get("history"), list) else [], TA.NAME["smith"], TA.DESIGNATION["smith"], model):
+            hist = b.get("history") if isinstance(b.get("history"), list) else []
+            lane = CE.stream(model, text, hist, TA.NAME["smith"], TA.DESIGNATION["smith"]) if model in CE.CLI \
+                else FC.stream(text, hist, TA.NAME["smith"], TA.DESIGNATION["smith"], model)
+            async for sentence in lane:
                 said.append(sentence)
                 await send({"t": "say", "text": sentence})
         except Exception as exc:  # noqa: BLE001 - the model did not answer: nothing was said yet, so the long route takes it
@@ -1468,7 +1530,7 @@ async def api_stream(request: web.Request) -> web.StreamResponse:
                 full = await api_chat(_AsBody(b))
                 await send({"t": "result", "data": json.loads(full.text)})
                 await resp.write_eof()
-                return
+                return resp
         answer = " ".join(said)
         try:
             BIN.record(text, {"bin": "conversation", "confidence": 1.0, "by": "rules", "why": "plain conversation: the quick lane", "asked": []},
@@ -1527,12 +1589,17 @@ def _keep_segment(text: str, no_speech_prob: float = 0.0, avg_logprob: float = 0
     return True
 
 
+def _whisper_roots() -> "list[Path]":
+    """Where a Whisper model may be: the Hub's own models folder first (Settings > Everything optional downloads there), then the shared cache."""
+    return [RT.STATE / "models", Path(os.environ.get("HF_HOME") or (Path(os.environ.get("USERPROFILE") or Path.home()) / ".cache" / "huggingface")) / "hub"]
+
+
 def _cached_model_name() -> "str | None":
-    root = Path(os.environ.get("HF_HOME") or (Path(os.environ.get("USERPROFILE") or Path.home()) / ".cache" / "huggingface")) / "hub"
-    for name in ("base", "tiny", "small"):
-        snaps = root / f"models--Systran--faster-whisper-{name}" / "snapshots"
-        if snaps.is_dir() and any(snaps.iterdir()):
-            return name
+    for root in _whisper_roots():
+        for name in ("base", "tiny", "small"):
+            snaps = root / f"models--Systran--faster-whisper-{name}" / "snapshots"
+            if snaps.is_dir() and any(snaps.iterdir()):
+                return name
     return None
 
 
@@ -1548,15 +1615,17 @@ def whisper_status() -> dict:
     try:
         import faster_whisper  # noqa: F401
     except Exception:
-        return {"whisper": False, "model": None, "note": "faster-whisper is not installed"}
+        return {"whisper": False, "model": None, "note": "Speech recognition is not installed: Settings > Everything optional > Hearing you > INSTALL.", "setup_url": "/setup#parts"}
     name = _cached_model_name()
-    return {"whisper": bool(name), "model": name, "note": "" if name else "no faster-whisper model is cached on this machine (nothing is downloaded automatically)"}
+    return {"whisper": bool(name), "model": name, "note": "" if name else "No speech model yet: Settings > Everything optional > Hearing you > DOWNLOAD a model.", "setup_url": "/setup#parts"}
 
 
 def _load_model(name: str):
     if name not in _MODEL:
         from faster_whisper import WhisperModel
-        _MODEL[name] = WhisperModel(name, device="cpu", compute_type="int8", local_files_only=True)
+        own = RT.STATE / "models"
+        here = (own / f"models--Systran--faster-whisper-{name}" / "snapshots").is_dir()
+        _MODEL[name] = WhisperModel(name, device="cpu", compute_type="int8", local_files_only=True, **({"download_root": str(own)} if here else {}))
     return _MODEL[name]
 
 
@@ -1944,7 +2013,7 @@ async def api_speak(request: web.Request) -> web.Response:
     except Exception:
         in_process = False
         if not (RT.PACKAGED and RT.python_for("speech").is_file()):
-            raise web.HTTPNotImplemented(text="edge-tts is not installed" + (" (open Settings, Tools, TALK speech)" if RT.PACKAGED else ""))
+            raise web.HTTPNotImplemented(text="Neural voices are not installed, so your browser's own voice is speaking. Settings > Everything optional > Neural voices > INSTALL.")
 
     async def go() -> bytes:
         if not in_process:

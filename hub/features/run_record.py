@@ -43,8 +43,9 @@ def keep_shot(rid: str, step: int, jpeg: bytes) -> str:
         return ""
     d = _root() / rid
     d.mkdir(parents=True, exist_ok=True)
-    (d / f"{int(step):03d}.jpg").write_bytes(jpeg)
-    return f"{int(step):03d}.jpg"
+    name = "before.jpg" if int(step) < 0 else f"{int(step):03d}.jpg"           # step -1: the window before the first step
+    (d / name).write_bytes(jpeg)
+    return name
 
 
 def write(rid: str, goal: str, app: str, model: str, got: dict, ms: float) -> None:
@@ -63,7 +64,8 @@ def write(rid: str, goal: str, app: str, model: str, got: dict, ms: float) -> No
     row = {"id": rid, "at": time.time(), "goal": goal, "app": app, "model": model, "ok": bool(got.get("ok")), "verified": got.get("verified"), "say": str(got.get("say") or "")[:300],
            "ms": int(ms), "window": window, "signature": signature,
            "trace": [{k: v for k, v in t.items() if k in ("step", "ms", "press_ms", "do", "control", "why", "changed", "verified", "error", "shot", "press", "raw", "confidence")} for t in (got.get("trace") or [])],
-           "presses": [{k: v for k, v in s.items() if not k.startswith("_")} for s in (got.get("steps") or [])]}
+           "presses": [{k: v for k, v in s.items() if not k.startswith("_")} for s in (got.get("steps") or [])],
+           "before": "before.jpg" if (d / "before.jpg").is_file() else ""}
     (d / "run.json").write_text(json.dumps(row, ensure_ascii=False), encoding="utf-8")
     _prune()
 
@@ -76,9 +78,14 @@ class Recorder:
         self.rid = "%x" % int(time.time() * 1000)
         self.kind, self.goal, self.app, self.model, self.routine, self.window = kind, goal, app, model, routine, window
         self.trace: list = []
+        self.before = ""
         self.t0 = time.time()
 
-    async def shot(self) -> str:
+    async def start(self) -> None:
+        """A picture of the window before the first step, so the first step's change can be seen."""
+        self.before = await self.shot(-1)
+
+    async def shot(self, step: "int | None" = None) -> str:
         try:
             import asyncio
             from . import window_mirror as WM
@@ -86,7 +93,7 @@ class Recorder:
             if not win:
                 return ""
             got = await asyncio.to_thread(WM.capture, int(win["id"]), 720, 60)
-            return keep_shot(self.rid, len(self.trace), got[0]) if got else ""
+            return keep_shot(self.rid, len(self.trace) if step is None else step, got[0]) if got else ""
         except Exception as exc:  # noqa: BLE001
             logger.info("run_record: no picture: %s", exc)
             return ""
@@ -100,7 +107,8 @@ class Recorder:
             d = _root() / self.rid
             d.mkdir(parents=True, exist_ok=True)
             row = {"id": self.rid, "at": time.time(), "kind": self.kind, "routine": self.routine, "goal": self.goal, "app": self.app, "model": self.model, "ok": bool(ok), "verified": None,
-                   "say": str(say or "")[:300], "ms": int((time.time() - self.t0) * 1000), "window": self.window, "signature": {}, "trace": self.trace, "presses": []}
+                   "say": str(say or "")[:300], "ms": int((time.time() - self.t0) * 1000), "window": self.window, "signature": {}, "trace": self.trace, "presses": [],
+                   "before": self.before}
             (d / "run.json").write_text(json.dumps(row, ensure_ascii=False), encoding="utf-8")
             if self.routine:
                 latest = _latest()
@@ -219,7 +227,7 @@ async def api_one(request: web.Request) -> web.Response:
 @routes.get("/api/runs/{id}/shot/{name}")
 async def api_shot(request: web.Request) -> web.Response:
     name = request.match_info["name"]
-    if not re.match(r"^\d{3}\.jpg$", name):
+    if not re.match(r"^(?:\d{3}|before)\.jpg$", name):
         raise web.HTTPNotFound()
     f = _dir(request.match_info["id"]) / name
     if not f.is_file():
@@ -264,7 +272,7 @@ async def page(request: web.Request) -> web.Response:
     return web.Response(text=_PAGE, content_type="text/html", headers={"Cache-Control": "no-store"})
 
 
-_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Runs</title>
+_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PC tasks and routines</title>
 <link rel="stylesheet" href="/theme.css"><style>
 body{margin:0;background:#080c28;color:#d6f5e6;font:13px/1.45 Outfit,system-ui,sans-serif;padding:14px}
 h1{font:900 15px Orbitron,monospace;letter-spacing:2px;color:#00e676;margin:0 0 10px}
@@ -274,7 +282,12 @@ button{font:700 10px Orbitron,monospace;letter-spacing:1px;background:rgba(6,10,
 button:hover{border-color:#00e676}table{border-collapse:collapse;width:100%;margin:8px 0}th{font:700 9px Orbitron,monospace;letter-spacing:1px;text-align:left;color:#00e676;padding:4px 6px}
 td{padding:6px;border-top:1px solid rgba(0,230,118,.15);vertical-align:top}td img{width:150px;border-radius:6px;border:1px solid rgba(0,230,118,.25);cursor:zoom-in;display:block}
 tr.useless td{opacity:.62}.big{position:fixed;inset:0;background:rgba(4,6,20,.92);display:grid;place-items:center;z-index:9}.big img{max-width:94vw;max-height:92vh;border-radius:8px}
-</style></head><body><h1>RUNS</h1><p class="mute">What the desktop agent did, step by step. Tick the steps that were right and save them as a routine; replay it to see how long it takes.</p><div id="list"></div><div id="one"></div>
+.tabs{display:flex;gap:6px;margin:0 0 10px}.tabs button.on{border-color:#00e676;color:#00e676}.chip{font:700 9px Orbitron,monospace;letter-spacing:1px;border:1px solid rgba(0,230,118,.35);border-radius:6px;padding:2px 6px;margin-left:6px}
+.chip.trusted{color:#00e676}.chip.candidate{color:#ffd54f;border-color:rgba(255,213,79,.4)}.chip.disabled{color:#ff6b6b;border-color:rgba(255,107,107,.4)}.steps{margin:6px 0 2px 10px}.steps div{padding:2px 0}
+</style></head><body><h1>PC TASKS &amp; ROUTINES</h1><p class="mute">Everything PC control does on this computer: the routines it has learned (each step, how often it worked, replay it), every request and what happened, and the step-by-step runs with a picture of the window after each step.</p>
+<div class="tabs"><button data-tab="rt" class="on">ROUTINES</button><button data-tab="hist">HISTORY</button><button data-tab="runs">STEP-BY-STEP RUNS</button></div>
+<div id="find-box"><input id="find" placeholder="Find a routine by what it does, e.g. play lofi" style="width:min(420px,90%);padding:6px 8px;border-radius:8px;border:1px solid rgba(0,230,118,.35);background:rgba(6,10,36,.7);color:inherit"> <span id="found" class="mute"></span></div>
+<div id="v-rt"></div><div id="v-hist" hidden></div><div id="v-runs" hidden><div id="list"></div><div id="one"></div></div>
 <script>
 const $=id=>document.getElementById(id),esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const sec=ms=>ms==null?'-':(ms/1000).toFixed(1)+' s';
@@ -286,7 +299,7 @@ async function list(){const j=await (await fetch('/api/runs')).json();const L=$(
 async function one(id){const r=await (await fetch('/api/runs/'+id)).json();const box=$('one');
   const rows=r.trace.map(t=>{const pressed=typeof t.press==='number';const good=t.changed||t.verified;
     return '<tr class="'+(good?'':'useless')+'"><td><input type="checkbox" data-n="'+t.step+'" '+(pressed&&good?'checked':'')+(pressed?'':' disabled')+'></td><td>'+(t.step+1)+'</td><td>'+esc(t.do||(t.error?'error':''))+'<br><span class="mute">'+esc(t.control||'')+'</span></td><td class="mute">'+esc(t.why||t.error||'')+'</td><td>'+sec(t.ms)+'<br><span class="mute">press '+sec(t.press_ms)+'</span></td><td>'+(t.changed?'<span class="ok">screen changed</span>':(pressed?'<span class="bad">nothing changed</span>':''))+(t.verified?'<br><span class="ok">checked: playing</span>':'')+'</td><td>'+(t.shot?'<img src="/api/runs/'+id+'/shot/'+t.shot+'" alt="">':'<span class="mute">no picture</span>')+'</td></tr>';}).join('');
-  box.innerHTML='<h1>'+esc(r.goal)+'</h1><p>'+esc(r.say)+' <span class="mute">total '+sec(r.ms)+', model '+esc(r.model)+'</span></p><table><tr><th></th><th>#</th><th>DID</th><th>WHY</th><th>TIME</th><th>RESULT</th><th>WINDOW AFTER</th></tr>'+rows+'</table><button id="save">SAVE TICKED STEPS AS A ROUTINE</button> <button id="rep" hidden>REPLAY IT AS A TEST</button> <span id="msg" class="mute"></span>';
+  box.innerHTML='<h1>'+esc(r.goal)+'</h1><p>'+esc(r.say)+' <span class="mute">total '+sec(r.ms)+', model '+esc(r.model)+'</span></p><table><tr><th></th><th>#</th><th>DID</th><th>WHY</th><th>TIME</th><th>RESULT</th><th>WINDOW AFTER</th></tr>'+(r.before?'<tr><td></td><td>0</td><td>before<br><span class="mute">the window as the run started</span></td><td></td><td></td><td></td><td><img src="/api/runs/'+id+'/shot/'+r.before+'" alt=""></td></tr>':'')+rows+'</table><button id="save">SAVE TICKED STEPS AS A ROUTINE</button> <button id="rep" hidden>REPLAY IT AS A TEST</button> <span id="msg" class="mute"></span>';
   box.querySelectorAll('img').forEach(i=>i.onclick=()=>{const b=document.createElement('div');b.className='big';b.innerHTML='<img src="'+i.src+'">';b.onclick=()=>b.remove();document.body.append(b);});
   let rid='';$('save').onclick=async()=>{const keep=[...box.querySelectorAll('[data-n]:checked')].map(x=>Number(x.dataset.n));
     const j=await (await fetch('/api/runs/'+id+'/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({keep})})).json();
@@ -294,5 +307,35 @@ async function one(id){const r=await (await fetch('/api/runs/'+id)).json();const
   let going=false;$('rep').onclick=async()=>{if(going){await fetch('/api/pc/stop',{method:'POST'});$('msg').textContent='Stopping: it ends at its next step.';return;}
     going=true;$('rep').textContent='STOP';$('msg').textContent='Replaying (opens the app if it is closed)...';const t0=performance.now();let j={};try{j=await (await fetch('/api/pc/routines/'+rid+'/run?test=1',{method:'POST'})).json();}catch(e){}
     going=false;$('rep').textContent='REPLAY IT AS A TEST';$('msg').textContent=(j.ok?'Replayed clean in ':'Replay failed after ')+sec(performance.now()-t0)+(j.say?' - '+j.say:'')+'. The first run took '+sec(r.ms)+'. Pictures of this replay: open the routine under ROUTINES in the yard.';};}
-list();
+// ROUTINES: what has been learned. A launch routine is one step; a screen routine is its clicks by name (or by position: "the first video");
+// a recorded routine is its clicks by picture. Status: candidate until it has worked cleanly or you trust it; disabled ones never run.
+const KIND={App:'opens an app',Uri:'opens an address',ui:'steps on screen',surface:'recorded by watching you'};
+async function routines(){const V=$('v-rt');let j;try{j=await (await fetch('/api/pc/routines')).json();}catch(e){V.innerHTML='<p class="bad">Could not read the routines.</p>';return;}
+  if(!j.routines.length){V.innerHTML='<p class="mute">Nothing learned yet. Ask Smith to open an app and do something in it; what works is kept here as a routine. You can also record one: say "record how to ..." with PC control on.</p>';return;}
+  V.replaceChildren();for(const r of j.routines){const d=document.createElement('div');d.className='run';
+    const when=r.updated?new Date(r.updated*1000).toLocaleString():'';
+    d.innerHTML='<b>'+esc(r.title)+'</b><span class="chip '+esc(r.status)+'">'+esc(String(r.status).toUpperCase())+'</span> <span class="mute">'+esc(KIND[r.tool]||r.tool)+' · '+r.successes+' worked · '+r.failures+' failed · last '+esc(when)+(r.lowest_match!=null?' · lowest picture match '+Math.round(r.lowest_match*100)+'%':'')+'</span>'
+      +(r.note?'<div class="mute">'+esc(r.note)+'</div>':'')+'<div class="steps" data-steps>reading its steps…</div>'
+      +'<div style="margin-top:6px"><button data-a="run">REPLAY AS A TEST</button> '+(r.status==='disabled'?'<button data-a="candidate">ENABLE</button>':'<button data-a="disabled">DISABLE</button>')+' '+(r.status!=='trusted'?'<button data-a="trusted">TRUST IT</button> ':'')+'<button data-a="forget">FORGET</button> <span class="mute" data-msg></span></div>';
+    V.append(d);
+    fetch('/api/pc/routines/'+r.id+'/steps').then(x=>x.json()).then(s=>{d.querySelector('[data-steps]').innerHTML=(s.steps||[]).map((st,i)=>{const t=st.target||{};
+      const what=st.command?esc(st.command):(esc(st.tool)+' '+(t.ordinal!=null?'item number '+(t.ordinal+1)+' in the page’s content':('“'+esc(t.name||'')+'” '+esc(t.control||''))));
+      return '<div>'+(i+1)+'. '+what+(t.window?' <span class="mute">in '+esc(t.window)+'</span>':'')+(st.confidence!=null?' <span class="mute">('+Math.round(st.confidence*100)+'% sure last time)</span>':'')+'</div>';}).join('')||'<span class="mute">no steps saved</span>';}).catch(()=>{});
+    d.querySelectorAll('[data-a]').forEach(b=>b.onclick=async()=>{const a=b.dataset.a,m=d.querySelector('[data-msg]');b.disabled=true;
+      try{if(a==='run'){m.textContent='Replaying…';const t0=performance.now();const x=await (await fetch('/api/pc/routines/'+r.id+'/run?test=1',{method:'POST'})).json();m.textContent=(x.ok?'Worked in ':'Did not work after ')+sec(performance.now()-t0)+(x.say?' - '+x.say:'');}
+        else if(a==='forget'){if(!confirm('Forget “'+r.title+'”? It will have to be learned again.'))return;await fetch('/api/pc/routines/'+r.id,{method:'DELETE'});routines();}
+        else{await fetch('/api/pc/routines/'+r.id+'/status',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({status:a})});routines();}}
+      catch(e){m.textContent=String(e);}finally{b.disabled=false;}});}}
+// HISTORY: every PC-control request, how it was handled (a saved routine, worked out on screen, the agent) and whether it worked.
+const ROUTE={routine:'a saved routine',discovery:'worked out on screen',agent:'the PC agent','second-half':'the rest of the sentence','fall-through':'tried a routine, then looked again',stopped:'stopped'};
+async function history(){const V=$('v-hist');let j;try{j=await (await fetch('/api/pc/runs')).json();}catch(e){V.innerHTML='<p class="bad">Could not read the history.</p>';return;}
+  if(!j.runs.length){V.innerHTML='<p class="mute">No PC-control requests yet.</p>';return;}
+  V.innerHTML='<table><tr><th>WHEN</th><th>YOU ASKED</th><th>HOW</th><th>RESULT</th><th>DETAIL</th></tr>'+j.runs.map(r=>'<tr><td class="mute">'+new Date(r.created*1000).toLocaleString()+'</td><td>'+esc(r.request)+'</td><td>'+esc(ROUTE[r.route]||r.route)+'</td><td class="'+(r.status==='done'?'ok':(r.status==='failed'?'bad':'mute'))+'">'+esc(r.status)+'</td><td class="mute">'+esc(r.detail)+'</td></tr>').join('')+'</table>';}
+function tab(t){document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('on',b.dataset.tab===t));['rt','hist','runs'].forEach(k=>$('v-'+k).hidden=k!==t);
+  if(t==='rt')routines();if(t==='hist')history();if(t==='runs')list();}
+document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>tab(b.dataset.tab));
+let findT;$('find').oninput=()=>{clearTimeout(findT);findT=setTimeout(async()=>{const q=$('find').value.trim();if(!q){$('found').textContent='';return;}
+  const j=await (await fetch('/api/pc/routines/similar?q='+encodeURIComponent(q))).json();
+  $('found').innerHTML=j.routines.length?j.routines.slice(0,5).map(r=>esc(r.title)+' <span class="mute">('+r.status+', '+Math.round(r.score*100)+'% alike)</span>').join(' · '):'No saved routine reads like that.';},300);};
+tab(location.hash==='#history'?'hist':location.hash==='#runs'?'runs':'rt');
 </script></body></html>"""

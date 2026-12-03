@@ -16,6 +16,7 @@ command — never auto-installed.
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import shutil
 import subprocess
@@ -79,7 +80,7 @@ def _check() -> list[dict]:
 
     if Path(OPENCODE_EXE).is_file():
         ver = _opencode_version()
-        if ver and ver < OPENCODE_MIN_VERSION and shutil.which("npm"):
+        if ver and ver < OPENCODE_MIN_VERSION:
             issues.append({
                 "severity": "warn", "title": f"OpenCode {'.'.join(map(str, ver))} is too old for the free models",
                 "detail": "OpenCode Zen now rejects clients older than "
@@ -88,21 +89,14 @@ def _check() -> list[dict]:
                 "action": {"kind": "install", "id": "update-opencode", "label": "Update OpenCode now"},
             })
 
-    if not Path(OPENCODE_EXE).is_file():
-        if shutil.which("npm"):
-            action = {"kind": "install", "id": "install-opencode",
-                      "label": "Install OpenCode now"}
-        else:
-            action = {"kind": "command", "label": "Copy install command",
-                       "command": "winget install OpenJS.NodeJS.LTS"}
+    from . import chat_engine as CE
+    if not Path(OPENCODE_EXE).is_file() and not CE.available_cli():
+        # Only when no agent engine is here at all: OpenCode, Claude Code, Codex or a local model each make the agents work.
         issues.append({
-            "severity": "info", "title": "OpenCode isn't installed",
-            "detail": "The OpenCode card won't work until you install the "
-                       "opencode binary and point OPENCODE_ROOT at it."
-                       + ("" if shutil.which("npm") else
-                          " Needs Node.js/npm on PATH first — install that, then retry."),
-            "readme_anchor": "#what-it-fronts",
-            "action": action,
+            "severity": "info", "title": "No agent engine set up yet",
+            "detail": "Chat, research answers and missions need any one of: OpenCode, Claude Code, Codex, or a chat model "
+                      "on this computer. Install OpenCode here (inside the Hub's folder), or see Settings > Models & agents.",
+            "action": {"kind": "install", "id": "install-opencode", "label": "Install OpenCode now"},
         })
 
     yt_missing = (_module_missing_in(setup_actions.yt_python_target(), ["yt_dlp", "mutagen"])
@@ -125,30 +119,20 @@ def _check() -> list[dict]:
         issues.append({
             "severity": "info",
             "title": f"{len(missing_apps)} app folder(s) not found: {', '.join(missing_apps)}",
-            "detail": "These are configured in hub/config.py (APPS) but their "
-                       "cwd doesn't exist on this machine yet — point them at "
-                       "your own copies, or remove the entries you don't want.",
+            "detail": "These apps are on the dashboard but their folders are not on this computer. "
+                       "Edit or remove them from the dashboard's app menu.",
             "readme_anchor": "#adding-a-new-app",
         })
 
-    if not (HERE / "hub" / "local_settings.py").is_file():
+    from .. import platforms as PF, power_settings as PS
+    if PF.supports("power") and not PS.configured():
         issues.append({
-            "severity": "info", "title": "hub/local_settings.py not set up",
-            "detail": "Running on defaults — fine to start, but the power-menu "
-                       "PIN, any header shortcut, and machine-specific paths "
-                       "live here. Copy local_settings.example.py to set them.",
-            "readme_anchor": "#setup",
-        })
-    elif not HUB_POWER_PIN:
-        issues.append({
-            "severity": "warn", "title": "Power-menu PIN is empty",
-            "detail": "Shutdown/restart/sleep/lock are open to anyone who can "
-                       "reach the Hub. Set HUB_POWER_PIN in hub/local_settings.py "
-                       "before exposing this beyond localhost.",
-            "readme_anchor": "#setup",
+            "severity": "warn", "title": "Power-menu PIN is not set",
+            "detail": "Shutdown, restart, sleep and lock are open to anyone who can reach the Hub. Set a PIN in SETTINGS.",
+            "action": {"kind": "link", "label": "Set a PIN in SETTINGS", "href": "/setup#hub"},
         })
 
-    if not (HERE / "Agent Hub.local.vbs").is_file():
+    if os.name == "nt" and not (HERE / "Agent Hub.local.vbs").is_file():
         issues.append({
             "severity": "info", "title": "Agent Hub.local.vbs not set up",
             "detail": "Only needed for the desktop-app launcher's own-icon/"
@@ -168,8 +152,9 @@ def _check() -> list[dict]:
                        "Install it and sign in, then set up `tailscale serve` "
                        "for the HTTPS origin (see SETUP.md).",
             "readme_anchor": "#setup",
-            "action": {"kind": "command", "label": "Copy install command",
-                       "command": "winget install Tailscale.Tailscale"},
+            "action": ({"kind": "command", "label": "Copy install command", "command": "winget install Tailscale.Tailscale"}
+                       if os.name == "nt" else
+                       {"kind": "link", "label": "Get Tailscale", "href": "https://tailscale.com/download"}),
         })
     else:
         try:
@@ -188,7 +173,7 @@ def _check() -> list[dict]:
     # Skills library: skills_sync publishes into OpenCode's global dir on every
     # hub start. If it's empty, the sync hasn't run (or failed).
     oc_skills = Path.home() / ".config" / "opencode" / "skills"
-    if not (oc_skills.is_dir() and any(oc_skills.iterdir())):
+    if Path(OPENCODE_EXE).is_file() and not (oc_skills.is_dir() and any(oc_skills.iterdir())):
         issues.append({
             "severity": "info", "title": "Agent Skills not published yet",
             "detail": f"{oc_skills} is empty — the skill library hasn't synced. "
@@ -197,6 +182,15 @@ def _check() -> list[dict]:
             "readme_anchor": "#agent-skills",
         })
 
+    try:                                                   # every optional part that is not here, in one line, with the way to the list that adds it
+        from . import optional_parts as OP
+        need = [r for r in asyncio.run(OP.rows()) if r["state"] in OP.NEEDS]
+        if need:
+            issues.append({"severity": "info", "title": f"{len(need)} optional part(s) not ready: " + ", ".join(r["name"] for r in need[:6]) + ("…" if len(need) > 6 else ""),
+                           "detail": "Each has its own INSTALL, DOWNLOAD or SIGN IN button in Settings > Everything optional. Nothing is added unless you press it.",
+                           "action": {"kind": "link", "label": "Open Everything optional", "href": "/setup#parts"}})
+    except Exception as exc:  # noqa: BLE001
+        logger.info("setup_check: optional parts not checked: %s", exc)
     return issues
 
 
@@ -251,7 +245,7 @@ async def setup_install(request: web.Request) -> web.Response:
     """Run one of the safely-local install actions (setup_actions.ACTIONS) and
     report what happened. Never used for Node.js/Tailscale/anything
     system-level — those stay show-command-only issues, with no route here."""
-    if RT.PACKAGED:
+    if RT.PACKAGED and request.match_info["action_id"] in ("install-whisper", "install-mcp", "install-tailscale", "install-yt-deps", "prepare-media"):
         from . import onboarding
         return await onboarding.legacy_install(request)
     action = setup_actions.ACTIONS.get(request.match_info["action_id"])

@@ -66,7 +66,8 @@ _CLAUDE: dict = {"at": 0.0, "row": None, "busy": False}
 
 
 def _claude_now() -> "dict | None":
-    exe = shutil.which("claude")
+    from .. import cli_tools as _CT
+    exe = _CT.find("claude")
     if not exe:
         return {"installed": False, "signed_in": False, "why": "Claude Code is not installed on this PC."}
     try:

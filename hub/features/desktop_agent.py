@@ -85,14 +85,14 @@ def controls(nodes: "list[dict]", app: str, goal: str = "") -> "list[dict]":
     Window chrome is left out; alike controls from one group are capped; what the goal's own words hit comes first.
     """
     appl = PC.canonical_app_name(app)
-    try:                                                          # experimental, off by default: forbidden controls are never offered (policy before the model call)
+    try:                                                          # policy before the model call (on by default, tighten only): forbidden and greyed-out controls are never offered
         from ..yard import knobs as _K
         hide = bool(_K.get("hide_forbidden"))
     except Exception:  # noqa: BLE001
-        hide = False
+        hide = True
     scope = [i for i, n in enumerate(nodes) if (not appl or appl in (n.get("window") or "").casefold())
              and "x" in n and (n.get("name") or "").strip() and n["control"] != "window"
-             and (n["name"].strip().casefold() not in _CHROME) and not (hide and PC.never_press(n["name"]))]
+             and (n["name"].strip().casefold() not in _CHROME) and not (hide and (PC.never_press(n["name"]) or PC.step_blocker(n)))]
     items = [i for i in scope if nodes[i]["control"] == "list item"]
     want = PC.target_words(goal)
     seen, per, out = set(), {}, []
@@ -190,8 +190,37 @@ _MEDIA_CMDS = {
 }
 
 
+_MAC_PLAYERS = ("Music", "Spotify")
+_MAC_CMD = {"pause": "pause", "play": "play", "next": "next track", "previous": "previous track"}
+
+
+def _mac_media(command: str = "") -> "list[dict]":
+    """A Mac: ask Music and Spotify themselves (AppleScript), only when they are already open. Same shape as Windows."""
+    out = []
+    for app in _MAC_PLAYERS:
+        def osa(script: str) -> str:
+            r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=10)
+            return r.stdout.strip()
+        try:
+            if osa(f'application "{app}" is running') != "true":
+                continue
+            if command in _MAC_CMD:
+                osa(f'tell application "{app}" to {_MAC_CMD[command]}')
+            state = osa(f'tell application "{app}" to player state as string')
+            title = osa(f'tell application "{app}" to if player state is not stopped then name of current track')
+            artist = osa(f'tell application "{app}" to if player state is not stopped then artist of current track')
+        except Exception as exc:  # noqa: BLE001
+            logger.info("desktop_agent: could not ask %s what is playing: %s", app, exc)
+            continue
+        out.append({"app": app, "status": "Playing" if state == "playing" else ("Paused" if state == "paused" else "Stopped"),
+                    "title": title, "artist": artist})
+    return out
+
+
 async def media_sessions(command: str = "") -> "list[dict]":
-    """What Windows says is playing: [{app, status, title, artist}]. Empty off Windows or when nothing has a media session."""
+    """What the system says is playing: [{app, status, title, artist}]. Windows: its media sessions. A Mac: Music and Spotify, when open."""
+    if sys.platform == "darwin":
+        return await asyncio.get_running_loop().run_in_executor(None, _mac_media, command)
     if sys.platform != "win32":
         return []
 
@@ -227,9 +256,15 @@ async def _press_media_key(code: int, times: int) -> None:
 async def media_control(command: str) -> dict:
     """Pause, resume, skip or go back through the Windows media session - no screen driving needed - or change the volume with the
     keyboard's own volume keys. Says what it found."""
+    if command in _VOLUME_KEYS and sys.platform == "darwin":       # a Mac: the system's own volume, ten per cent a step
+        script = {"volume_up": "set volume output volume ((output volume of (get volume settings)) + 10)",
+                  "volume_down": "set volume output volume ((output volume of (get volume settings)) - 10)",
+                  "mute": "set volume output muted (not (output muted of (get volume settings)))"}[command]
+        await asyncio.get_running_loop().run_in_executor(None, lambda: subprocess.run(["osascript", "-e", script], capture_output=True, timeout=10))
+        return {"ok": True, "say": {"volume_up": "Turned up.", "volume_down": "Turned down.", "mute": "Mute toggled."}[command]}
     if command in _VOLUME_KEYS:
         if sys.platform != "win32":
-            return {"ok": False, "say": "I can only change the volume on Windows."}
+            return {"ok": False, "say": "I can only change the volume on Windows or a Mac."}
         await _press_media_key(_VOLUME_KEYS[command], 1 if command == "mute" else 5)         # five presses is about ten per cent
         return {"ok": True, "say": {"volume_up": "Turned up.", "volume_down": "Turned down.", "mute": "Mute toggled."}[command]}
     if command not in _MEDIA_CMDS:
@@ -311,6 +346,8 @@ async def _attempt(goal: str, app: str, decide, *, tree=None, media=None, click=
     pressed_play = False
     unusable = 0                       # answers refused in a row: a model that cannot follow the format is not worth 9 steps
     before_media = now_media = await media() if music else []
+    if shot:
+        await shot(rid, -1)                                           # the window before the first step (kept as before.jpg with the run)
     for step in range(max_steps):
         if PC.stop_gen() != g0:
             return {"ok": False, "say": "Stopped.", "steps": steps, "trace": trace, "stopped": True}
@@ -492,6 +529,17 @@ def ollama_decider(model: str, ctx: int = 6144):
     return decide
 
 
+def cli_decider(engine: str):
+    """The same step-by-step decision through your signed-in Claude Code or Codex: the same instructions, one JSON object back."""
+    async def decide(system: str, user: str):
+        from . import chat_engine as CE
+        raw = await CE.ask(engine, f"{system}\n\n{user}\n\nReply with ONE JSON object only, no other text, matching this JSON schema: "
+                                   + json.dumps(_SCHEMA), timeout=60.0)
+        a, b = raw.find("{"), raw.rfind("}")
+        return raw[a:b + 1] if a >= 0 and b > a else "{}"
+    return decide
+
+
 async def run(goal: str, app: str, *, models: "list[str] | None" = None, decider=None, remember: bool = True, **fakes) -> dict:
     """Try the goal with each model in turn; keep the first success as a routine. Always reports what each model did."""
     t0 = time.time()
@@ -500,6 +548,15 @@ async def run(goal: str, app: str, *, models: "list[str] | None" = None, decider
     # One model that is quick on this PC. Not every model on disk: a 24 GB one on a 12 GB card takes minutes per step.
     pool = models if models is not None else chain[:1]
     deciders = [(m, ollama_decider(m)) for m in pool] if decider is None else [("injected", decider)]
+    if decider is None and models is None:
+        # Whatever is here does the work: your chosen engine (Agency > Chat answers by) when it is Claude Code or Codex,
+        # and the first of them that is installed when this computer has no local model.
+        from . import chat_engine as CE
+        eng = CE.engine()
+        if eng in CE.CLI:
+            deciders = [(eng, cli_decider(eng))]
+        elif not deciders and CE.available_cli():
+            deciders = [(CE.available_cli()[0], cli_decider(CE.available_cli()[0]))]
     g0 = PC.stop_gen()
     for name, dec in deciders:
         if PC.stop_gen() != g0:

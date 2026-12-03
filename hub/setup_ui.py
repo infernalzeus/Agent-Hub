@@ -146,22 +146,79 @@ let DATA = null, CUR = {}, ERR = {};
 const GROUPS = ['PROJECTS','MISSIONS','KNOWLEDGE','FILES','TOOLS'];
 // The left rail. `group` is the settings group a section shows (null = none of
 // the saved locations, just cards). Order is the order you meet them.
+// Each section says what is in it, at the top, so you can find a setting without opening every one.
 const SECTIONS = [
-  {id:'hub',       label:'Agent Hub',  group:null},
-  {id:'projects',  label:'Projects',   group:'PROJECTS'},
-  {id:'missions',  label:'Missions',   group:'MISSIONS'},
-  {id:'files',     label:'Files',      group:'FILES'},
-  {id:'tools',     label:'Tools',      group:'TOOLS'},
-  {id:'appearance',label:'Appearance', group:null},
+  {id:'hub',       label:'Agent Hub',  group:null, about:'Updates, the address other devices use, the power-menu PIN, and moving the Hub\u2019s data folder.'},
+  {id:'parts',     label:'Everything optional', group:null, about:'Every optional part of the Hub in one list: what it gives you, whether it is here, and a button to add it. Nothing is downloaded unless you press that button.'},
+  {id:'projects',  label:'Projects',   group:'PROJECTS', about:'The folders your projects live in: what missions and the graph can see.'},
+  {id:'models',    label:'Models & agents', group:null, about:'What the agents run on: OpenCode, Claude Code, Codex, a chat model on this computer, the tev decision model, and API keys.'},
+  {id:'missions',  label:'Missions',   group:'MISSIONS', about:'Where missions keep their working copies and OpenCode\u2019s folder.'},
+  {id:'pc',        label:'PC control & learning', group:null, about:'Letting the Hub open apps, click and type on this computer, recording routines, and the R learning panel with the tools it needs.'},
+  {id:'files',     label:'Files',      group:'FILES', about:'Download, inbox and output folders, the File Browser\u2019s root, and a shared drive.'},
+  {id:'tools',     label:'Tools',      group:'TOOLS', about:'Program paths (Tailscale, the Python with yt-dlp), YouTube channels, and https for the phone\u2019s microphone.'},
+  {id:'appearance',label:'Appearance', group:null, about:'Theme and colours.'},
 ];
 let SEC = (location.hash || '').replace('#','');
 if(!SECTIONS.some(x => x.id === SEC)) SEC = '';
 let MCPS = [], HTTPS = null, ADDR = null, UPD = null, ROUTINES = null, RTAB = 'mcp';
 let KEYS = null, KEYMSG = {}, KEYOPEN = '', FOLD = {};
 let YTA = null, YTMSG = '', YTOPEN = false;
-let THEME = null, KNOWN = [], MOVE = null, ROUTE = null;
+let THEME = null, KNOWN = [], MOVE = null, ROUTE = null, PULL = null, MODELS = null, ENG = null, PIN = null, PINMSG = '', ENGMSG = '', PERMS = null, HTTPSMSG = '';
 let REC = null, RECDROP = {}, RECMSG = '', RECTIMER = null;
-async function load(){ try{ REC = await jget('/api/pc/record'); }catch(e){ REC = null; } try{ KEYS = await jget('/api/llm/keys'); }catch(e){ KEYS = null; } try{ ROUTINES = (await jget('/api/pc/routines')).routines || []; }catch(e){ ROUTINES = null; } try{ UPD = await jget('/api/update'); }catch(e){ UPD = null; } try{ ADDR = await jget('/api/hub-address'); }catch(e){ ADDR = null; } try{ MCPS = (await jget('/api/mcp')).servers; }catch(e){ MCPS = []; } try{ HTTPS = await jget('/api/phone-https'); }catch(e){ HTTPS = null; } try{ YTA = await jget('/api/youtube/accounts'); }catch(e){ YTA = null; } try{ THEME = await jget('/api/theme'); }catch(e){ THEME = null; } try{ KNOWN = await jget('/api/locations/known'); }catch(e){ KNOWN = []; } try{ MOVE = await jget('/api/install-move'); }catch(e){ MOVE = null; } try{ ROUTE = await jget('/api/decisions/settings'); }catch(e){ ROUTE = null; } DATA = await jget('/api/locations'); CUR = {}; ERR = {}; DATA.items.forEach(i => CUR[i.key] = JSON.parse(JSON.stringify(i.value))); render(); }
+let PARTS = null, PARTMSG = {}, PARTBUSY = {};
+let PARTSLOADING = false;
+async function loadParts(){ if(PARTSLOADING) return; PARTSLOADING = true; try{ PARTS = await jget('/api/optional-parts'); }catch(e){ PARTS = {rows: [], error: String((e && e.message) || e)}; } PARTSLOADING = false; render(); }
+const PART_STATE = {ready: ['ok', 'READY'], missing: ['warn', 'NOT INSTALLED'], partial: ['warn', 'PARTLY HERE'], off: ['', 'INSTALLED, OFF'], 'needs-you': ['warn', 'NEEDS YOU'], 'not-here': ['', 'NOT ON THIS SYSTEM YET']};
+function partButtons(r){
+  const one = (a, main) => a.id ? `<button class="btn ${main ? 'go' : ''}" data-part-act="${esc(a.id)}" data-part="${esc(r.id)}"${PARTBUSY[r.id] ? ' disabled' : ''}>${esc(a.label)}</button>`
+    : a.pull ? `<button class="btn ${main ? 'go' : ''}" data-part-pull="${esc(a.pull)}" data-part="${esc(r.id)}"${PARTBUSY[r.id] ? ' disabled' : ''}>${esc(a.label)}</button>`
+    : a.post ? `<button class="btn ${main ? 'go' : ''}" data-part-post="${esc(a.post)}" data-part="${esc(r.id)}"${PARTBUSY[r.id] ? ' disabled' : ''}>${esc(a.label)}</button>` : '';
+  let h = '';
+  if(r.action){ h += one(r.action, true); (r.action.more || []).forEach(m => { h += one(m, false); }); }
+  if(r.link) h += `<a class="btn" href="${esc(r.link.href)}"${r.link.external ? ' target="_blank" rel="noopener"' : ''}>${esc(r.link.label)}</a>`;
+  return h ? `<div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap">${h}</div>` : '';
+}
+function partsCard(){
+  if(!PARTS){ loadParts(); return '<div class="lp">Checking every optional part on this computer…</div>'; }
+  if(PARTS.error && !PARTS.rows.length) return `<div class="err">Could not check: ${esc(PARTS.error)}</div>`;
+  const groups = [...new Set(PARTS.rows.map(r => r.group))];
+  let h = `<div class="lp" style="margin:0 0 10px">${PARTS.missing ? `<b>${PARTS.missing}</b> need${PARTS.missing === 1 ? 's' : ''} something from you.` : 'Everything optional is here.'} <button class="btn" id="parts-recheck">CHECK AGAIN</button></div>`;
+  groups.forEach(g => {
+    h += `<h2>${esc(g)}</h2>`;
+    PARTS.rows.filter(r => r.group === g).forEach(r => {
+      const [cls, word] = PART_STATE[r.state] || ['', r.state.toUpperCase()];
+      h += `<div class="loc" id="part-${esc(r.id)}"><div class="lh"><b>${esc(r.name)}</b><span class="chip ${cls}">${word}</span>${r.size ? `<span class="chip">${esc(r.size)}</span>` : ''}</div>`
+        + `<div class="lp">${esc(r.gives)}</div>` + (r.detail ? `<div class="lp" style="margin-top:4px">${esc(r.detail)}</div>` : '')
+        + partButtons(r) + (PARTMSG[r.id] ? `<pre class="lp" style="white-space:pre-wrap;max-height:180px;overflow:auto;margin-top:6px">${esc(PARTMSG[r.id])}</pre>` : '') + '</div>';
+    });
+  });
+  return h;
+}
+function partsWire(){
+  const re = $('parts-recheck'); if(re) re.onclick = () => { PARTS = null; render(); };
+  const done = (id, msg) => { PARTBUSY[id] = false; PARTMSG[id] = msg; PARTS = null; render(); };
+  document.querySelectorAll('[data-part-act]').forEach(b => b.onclick = async () => {
+    const id = b.dataset.part; PARTBUSY[id] = true; PARTMSG[id] = 'Installing. This can take a few minutes; keep this page open.'; render();
+    try{ const r = await fetch('/api/setup/install/' + encodeURIComponent(b.dataset.partAct), {method: 'POST'}); const j = await r.json();
+      const log = String(j.log || j.error || '');
+      done(id, j.ok ? 'Done. ' + (log.split('\n').filter(l => l.trim() && !/^(Requirement already|Collecting|Downloading|Using cached|Installing collected|  )/.test(l)).slice(-2).join(' ') || '') : 'It did not finish. ' + log.slice(-1500)); }
+    catch(e){ done(id, 'It did not finish: ' + e.message); }
+  });
+  document.querySelectorAll('[data-part-post]').forEach(b => b.onclick = async () => {
+    const id = b.dataset.part; PARTBUSY[id] = true; PARTMSG[id] = 'Downloading…'; render();
+    try{ const r = await fetch(b.dataset.partPost, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({confirm: true})}); const t = await r.text(); done(id, (r.ok ? 'Done. ' : 'It did not finish. ') + t.slice(-600)); }
+    catch(e){ done(id, 'It did not finish: ' + e.message); }
+  });
+  document.querySelectorAll('[data-part-pull]').forEach(b => b.onclick = async () => {
+    const id = b.dataset.part, model = b.dataset.partPull; PARTBUSY[id] = true; PARTMSG[id] = 'Asking Ollama for ' + model + '…'; render();
+    try{ await jsend('POST', '/api/decisions/pull', {model}); }catch(e){ done(id, 'It did not start: ' + e.message); return; }
+    const tick = async () => { let p; try{ p = await jget('/api/decisions/pull'); }catch(e){ setTimeout(tick, 2000); return; }
+      if(p.state === 'running'){ PARTMSG[id] = model + ': ' + (p.status || '') + (p.total ? ' ' + Math.round(100 * p.done / p.total) + '%' : ''); const m = document.querySelector('#part-' + id + ' pre'); if(m) m.textContent = PARTMSG[id]; else render(); setTimeout(tick, 1500); }
+      else done(id, p.state === 'done' ? model + ' is ready.' : 'It did not finish: ' + (p.error || p.state)); };
+    tick();
+  });
+}
+async function load(){ try{ REC = await jget('/api/pc/record'); }catch(e){ REC = null; } try{ KEYS = await jget('/api/llm/keys'); }catch(e){ KEYS = null; } try{ ROUTINES = (await jget('/api/pc/routines')).routines || []; }catch(e){ ROUTINES = null; } try{ UPD = await jget('/api/update'); }catch(e){ UPD = null; } try{ ADDR = await jget('/api/hub-address'); }catch(e){ ADDR = null; } try{ MCPS = (await jget('/api/mcp')).servers; }catch(e){ MCPS = []; } try{ HTTPS = await jget('/api/phone-https'); }catch(e){ HTTPS = null; } try{ YTA = await jget('/api/youtube/accounts'); }catch(e){ YTA = null; } try{ THEME = await jget('/api/theme'); }catch(e){ THEME = null; } try{ KNOWN = await jget('/api/locations/known'); }catch(e){ KNOWN = []; } try{ MOVE = await jget('/api/install-move'); }catch(e){ MOVE = null; } try{ ROUTE = await jget('/api/decisions/settings'); }catch(e){ ROUTE = null; } try{ PULL = await jget('/api/decisions/pull'); }catch(e){ PULL = null; } try{ MODELS = await jget('/api/models/local'); }catch(e){ MODELS = null; } try{ ENG = await jget('/api/chat-engine'); }catch(e){ ENG = null; } try{ PIN = await jget('/api/power/settings'); }catch(e){ PIN = null; } try{ PERMS = await jget('/api/pc/permissions'); }catch(e){ PERMS = null; } DATA = await jget('/api/locations'); CUR = {}; ERR = {}; DATA.items.forEach(i => CUR[i.key] = JSON.parse(JSON.stringify(i.value))); render(); }
 const chip = (s) => s ? `<span class="chip ${esc(s.level)}">${esc(s.msg)}</span>` : '';
 
 function updateCard(){
@@ -209,16 +266,21 @@ function render(){
                                (i.kind === 'sources' && i.required && !(CUR[i.key]||[]).length));
     const edited = its.some(i => dirty(i.key));
     const upd = x.id === 'hub' && UPD && UPD.available;
+    const parts = x.id === 'parts' && PARTS && PARTS.missing;
     return `<button data-sec="${x.id}" class="${x.id===SEC?'on':''}">${esc(x.label)}`
       + `<span class="nb">`
       + (need ? `<span class="dot need" title="something required is not set"></span>` : '')
       + (edited ? `<span class="dot" title="unsaved change"></span>` : '')
       + (upd ? `<span class="chip warn">UPDATE</span>` : '')
+      + (parts ? `<span class="chip warn" title="optional parts that need something from you">${PARTS.missing}</span>` : '')
       + `</span></button>`;
   }).join('');
 
-  let body = '';
-  if(cur.id === 'hub') body += updateCard() + addressCard() + moveCard();
+  let body = cur.about ? `<div class="lp" style="margin:0 0 12px">${esc(cur.about)}</div>` : '';
+  if(cur.id === 'hub') body += updateCard() + addressCard() + pinCard() + moveCard();
+  if(cur.id === 'parts') body += partsCard();
+  if(cur.id === 'models') body += enginesCard() + modelsCard() + routingCard() + providersCard();
+  if(cur.id === 'pc') body += pcCards();
   if(first && cur.id === 'projects')
     body += `<div class="welcome"><b>WELCOME — WHERE SHOULD AGENT HUB READ AND WRITE?</b><p>Each section on the left holds one kind of setting, prefilled with what was found on this computer. Project folders are the only ones the hub cannot run without. Change what you like, then press SAVE — it saves every section at once, and nothing is created until you do.</p></div>`;
   if(cur.group){
@@ -226,8 +288,7 @@ function render(){
     body += `<h2>${cur.group}</h2>` + (cur.group === 'PROJECTS'
       ? projectBoxes(items) : items.map(itemHtml).join(''));
   }
-  if(cur.id === 'missions') body += providersCard() + routingCard();
-  if(cur.id === 'tools') body += ytCard() + extraTools();
+  if(cur.id === 'tools') body += ytCard() + phoneCard();
   if(cur.id === 'appearance') body += themeCard();
 
   $('main').innerHTML = `<div class="pane"><nav class="nav">${nav}</nav><div class="sect">${body}</div></div>`;
@@ -238,6 +299,7 @@ function render(){
     render(); window.scrollTo({top:0});
   });
   saveMsg();
+  if(cur.id === 'parts') partsWire();
   document.querySelectorAll('[data-fold]').forEach(b => {
     const go = () => { FOLD[b.dataset.fold] = b.dataset.open !== '1'; render(); };
     b.onclick = go;
@@ -290,6 +352,44 @@ function render(){
     catch(e){ toast(String(e.message||e), 'err'); }
   };
   ['rt-local', 'rt-jev'].forEach(id => { const x = $(id); if(x) x.onchange = saveRouting; });
+  // DOWNLOAD the decision model through Ollama; the bar follows it until it is ready. Nothing downloads without this press.
+  const watchPull = async () => {
+    try{ PULL = await jget('/api/decisions/pull'); }catch(e){ return; }
+    if(PULL.state === 'running'){ render(); setTimeout(watchPull, 1500); return; }
+    try{ ROUTE = await jget('/api/decisions/settings'); }catch(e){}
+    render(); if(PULL.state === 'done') toast(PULL.model + ' is ready.', 'ok');
+  };
+  const reloadModels = async () => { try{ MODELS = await jget('/api/models/local'); ENG = await jget('/api/chat-engine'); }catch(e){} };
+  const watchModel = async () => {
+    try{ PULL = await jget('/api/decisions/pull'); }catch(e){ return; }
+    await reloadModels(); render();
+    if(PULL.state === 'running') setTimeout(watchModel, 1500); else if(PULL.state === 'done') toast(PULL.model + ' is ready.');
+  };
+  document.querySelectorAll('[data-pull]').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try{ PULL = await jsend('POST', '/api/decisions/pull', {model: b.dataset.pull}); watchModel(); }
+    catch(e){ toast(String(e.message||e)); b.disabled = false; }
+  });
+  document.querySelectorAll('[data-eng-install]').forEach(b => b.onclick = async () => {
+    b.disabled = true; b.textContent = 'INSTALLING\u2026';
+    try{ const r = await fetch('/api/setup/install/' + encodeURIComponent(b.dataset.engInstall), {method: 'POST'}); const j = await r.json();
+         ENGMSG = (j.ok ? 'Done. ' : 'Not installed. ') + String(j.log || j.error || '').slice(-400); }
+    catch(e){ ENGMSG = String(e.message||e); }
+    await reloadModels(); render();
+  });
+  const pinSend = async (url, data) => {
+    try{ const j = await jsend('POST', url, data); PINMSG = j.message || 'Saved.'; }
+    catch(e){ PINMSG = (e.data && e.data.message) || String(e.message||e); }
+    try{ PIN = await jget('/api/power/settings'); }catch(e){} render();
+  };
+  if($('pin-save')) $('pin-save').onclick = () => pinSend('/api/power/settings/set',
+      {new: $('pin-new').value, confirm: $('pin-confirm').value, current: $('pin-cur') ? $('pin-cur').value : ''});
+  if($('pin-remove')) $('pin-remove').onclick = () => pinSend('/api/power/settings/remove', {current: $('pin-cur') ? $('pin-cur').value : ''});
+  document.querySelectorAll('[data-tevpull]').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try{ PULL = await jsend('POST', '/api/decisions/pull', {}); render(); watchPull(); }
+    catch(e){ toast(String(e.message||e), 'err'); b.disabled = false; }
+  });
   document.querySelectorAll('[data-rtype]').forEach(x => x.onchange = saveRouting);
   document.querySelectorAll('[data-keysave]').forEach(b => b.onclick = async () => {
     const id = b.dataset.keysave, box = $('key-'+id), key = (box.value||'').trim();
@@ -302,7 +402,7 @@ function render(){
   document.querySelectorAll('[data-keyrm]').forEach(b => b.onclick = async () => {
     const id = b.dataset.keyrm; b.disabled = true;
     try{ await jsend('DELETE','/api/llm/keys/'+encodeURIComponent(id));
-         KEYMSG[id] = 'Removed from this PC.'; KEYS = await jget('/api/llm/keys'); render(); }
+         KEYMSG[id] = 'Removed from this computer.'; KEYS = await jget('/api/llm/keys'); render(); }
     catch(e){ KEYMSG[id] = String(e.message||e); render(); }
   });
   const applyTheme = async (payload) => {
@@ -344,10 +444,10 @@ function render(){
   };
   document.querySelectorAll('[data-ytrm]').forEach(b => b.onclick = async () => {
     const tag = b.dataset.ytrm;
-    if(!confirm('Forget '+tag+' on this PC? Its Google sign-in is deleted here; nothing changes at Google.')) return;
+    if(!confirm('Forget '+tag+' on this computer? Its Google sign-in is deleted here; nothing changes at Google.')) return;
     b.disabled = true;
     try{ await jsend('DELETE','/api/youtube/accounts/'+encodeURIComponent(tag));
-         YTA = await jget('/api/youtube/accounts'); YTMSG = tag+' removed from this PC.'; render(); }
+         YTA = await jget('/api/youtube/accounts'); YTMSG = tag+' removed from this computer.'; render(); }
     catch(e){ YTMSG = String(e.message||e); render(); }
   });
   document.querySelectorAll('[data-rstatus]').forEach(b => b.onclick = async () => {
@@ -442,7 +542,7 @@ function routinesCard(){
          guessing. A routine carries a profile: <b>reflex</b> for gameplay (punctual, strict),
          <b>patient</b> for installs and uploads (waits for the screen, not the clock), <b>balanced</b> otherwise.</div>`);
   }
-  const inner = `<div class="lp">What the hub has learned to do on this PC. A routine only replays onto the screen it was
+  const inner = `<div class="lp">What the hub has learned to do on this computer. A routine only replays onto the screen it was
        recorded against; if that screen changed it refuses rather than clicking blind.</div>`
     + `<div class="tabs">${tab('mcp','MCP ROUTINES',mcp.length)}${tab('machine','MACHINE ROUTINES',machine.length)}${tab('ingest','APP RECIPES',recipes.length)}</div>`
     + body;
@@ -571,7 +671,7 @@ function providersCard(){
     ? `<span class="chip ok">${on.map(p => esc(p.label)).join(', ')}</span>`
     : `<span class="chip">none connected</span>`;
   const body = `<div class="lp">Where Auto-LLM gets its thinking. The hub asks the provider whether a key works
-       before saving it, keeps it on this PC outside your project folders, and never shows it again.
+       before saving it, keeps it on this computer outside your project folders, and never shows it again.
        A Claude or Codex subscription needs no key \u2014 pick that runtime on a mission instead.</div>`
     + KEYS.providers.map(row).join('')
     + (KEYS.other.length ? `<div class="lp">Also connected through opencode: ${esc(KEYS.other.join(', '))}</div>` : '');
@@ -700,20 +800,80 @@ function themeCard(){
   return fold('appearance', 'Theme', `<span class="chip ok">${esc((THEME.themes.find(t=>t.name===cur)||{}).label||cur)}</span>`, body, true);
 }
 
+// ── Models & agents: everything an agent can run on, each one added from here when you want it ──
+function enginesCard(){
+  if(!ENG) return '';
+  const pick = (ENG.choices||[]).find(c => c.id === ENG.engine) || {};
+  let body = `<div class="lp">The agents work with any one of these. Chat uses the one you pick under Agency &gt; <b>Chat answers by</b> `
+    + `(now: <b>${esc(pick.name||ENG.engine)}</b>); missions run on the engine you pick on the mission (OpenCode, Claude Code or Codex), or the first one installed.</div>`;
+  body += `<div class="prow"><b>OpenCode</b>` + (ENG.opencode ? `<span class="chip ok">INSTALLED</span>`
+    : `<span class="chip">not installed</span><span style="flex:1"></span><button class="btn" data-eng-install="install-opencode">INSTALL</button>`)
+    + `</div><div class="lp">Runs missions and the free cloud models. Installed inside the Hub's own folder.</div>`;
+  (ENG.engines||[]).forEach(e => {
+    const st = !e.installed ? `<span class="chip">not installed</span>`
+      : e.signed_in === true ? `<span class="chip ok">READY</span>` : e.signed_in === false ? `<span class="chip warn">SIGNED OUT</span>` : `<span class="chip">installed</span>`;
+    body += `<div class="prow"><b>${esc(e.name)}</b>${st}<span style="flex:1"></span>`
+      + (e.installed && e.signed_in !== true ? `<button class="btn go" data-signin="${esc(e.id)}">SIGN IN</button>` : '')
+      + (e.installed ? '' : `<a class="btn" href="${esc(e.link)}" target="_blank" rel="noopener">HOW TO INSTALL \u2197</a>`) + `</div>`
+      + `<div class="lp">${e.installed ? 'Found ' + esc(e.where) + '. ' : 'Install it with the official installer (or its desktop app), then sign in. '}`
+      + `${e.installed && e.signed_in === false ? 'Signed out: SIGN IN opens a Terminal window with its own sign-in. ' : ''}It uses your own plan; the Hub never sees your sign-in.</div>`;
+  });
+  if(ENGMSG) body += `<div class="lp">${esc(ENGMSG)}</div>`;
+  const any = ENG.opencode || (ENG.engines||[]).some(e => e.installed) || (MODELS && MODELS.chat_model);
+  return fold('engines', 'Agent engines', `<span class="chip ${any ? 'ok' : 'warn'}">${any ? 'READY' : 'NONE YET'}</span>`, body, !any);
+}
+
+function modelsCard(){
+  if(!MODELS) return '';
+  const P = MODELS.pull || {}, have = MODELS.installed || [];
+  let body = `<div class="lp">A chat model on this computer, through Ollama. Nothing leaves the machine. `
+    + `Any chat model you pull in Ollama yourself works too.</div>`;
+  if(!MODELS.ollama) body += `<div class="lp">Ollama is not running. DOWNLOAD starts it; if it is not installed, get it from `
+    + `<a href="https://ollama.com/download" target="_blank" rel="noopener">ollama.com/download</a>.</div>`;
+  else body += `<div class="lp">On this computer: ${have.length ? have.map(esc).join(', ') : 'no models yet'}.</div>`;
+  (MODELS.suggested||[]).forEach(m => {
+    const got = have.some(n => n === m || n.startsWith(m + ':'));
+    body += `<div class="prow"><b>${esc(m)}</b>` + (got ? `<span class="chip ok">ON THIS COMPUTER</span>`
+      : (P.state === 'running' && P.model === m ? `<span class="chip">DOWNLOADING ${P.total ? Math.floor(100*P.done/P.total)+'%' : esc(P.status)}</span>`
+        : `<span style="flex:1"></span><button class="btn" data-pull="${esc(m)}">DOWNLOAD</button>`)) + `</div>`;
+  });
+  if(P.state === 'failed') body += `<div class="lp"><span class="chip warn">${esc(P.error)}</span></div>`;
+  return fold('models', 'Chat model on this computer', `<span class="chip ${MODELS.chat_model ? 'ok' : ''}">${esc(MODELS.chat_model || 'NONE')}</span>`, body, false);
+}
+
+function pinCard(){
+  if(!PIN) return '';
+  let body = PIN.power_available
+    ? `<div class="lp">Asked before shutdown, restart, sleep or lock from the Hub. Stored scrambled on this computer only.</div>`
+    : `<div class="lp">This computer has no power menu, so the PIN is not asked for here. You can still set one.</div>`;
+  body += (PIN.configured ? `<div class="lin"><input type="password" id="pin-cur" placeholder="current PIN" autocomplete="off"></div>` : '')
+    + `<div class="lin"><input type="password" id="pin-new" placeholder="new PIN" autocomplete="off" inputmode="numeric">`
+    + `<input type="password" id="pin-confirm" placeholder="new PIN again" autocomplete="off" inputmode="numeric"></div>`
+    + `<div class="row"><button class="btn" id="pin-save">${PIN.configured ? 'CHANGE PIN' : 'SET PIN'}</button>`
+    + (PIN.configured ? `<button class="btn" id="pin-remove">REMOVE PIN</button>` : '') + `</div>`
+    + (PINMSG ? `<div class="lp">${esc(PINMSG)}</div>` : '');
+  return fold('pin', 'Power-menu PIN', `<span class="chip ${PIN.configured ? 'ok' : (PIN.power_available ? 'warn' : '')}">${PIN.configured ? 'SET' : 'NOT SET'}</span>`, body, PIN.power_available && !PIN.configured);
+}
+
 function routingCard(){
   if(!ROUTE) return '';
   const L = ROUTE.local || {}, J = ROUTE.jev || {}, ls = ROUTE.local_status || {}, T = ROUTE.types || {};
   let note;
   if(!ls.ollama) note = 'Ollama is not running right now; it is started when a request needs it.';
   else if(!ls.supported) note = 'Ollama ' + esc(ls.version) + ' is too old for this. Version 0.35 or later is needed.';
-  else if(!ls.model_present) note = 'Pull the model once: <code>ollama pull ' + esc(L.model) + '</code>';
+  else if(!ls.model_present) note = 'The model is not on this computer yet.';
+  if(ls.supported !== false || !ls.ollama){
+    if(PULL && PULL.state === 'running') note += ` <span class="chip">DOWNLOADING ${PULL.total ? Math.floor(100*PULL.done/PULL.total)+'%' : esc(PULL.status)}</span>`;
+    else if(!ls.model_present) note += ` <button class="btn" data-tevpull>DOWNLOAD ${esc(L.model)}</button>`
+      + (PULL && PULL.state === 'failed' ? ` <span class="chip warn">${esc(PULL.error)}</span>` : '');
+  }
   else note = 'Ready: ' + esc(L.model) + ' on Ollama ' + esc(ls.version) + '.';
   const types = Object.keys(T).map(k =>
     `<label class="trow"><input type="checkbox" data-rtype="${esc(k)}" ${J.types && J.types[k] ? 'checked' : ''}>`
-    + `<b>${esc(T[k].label)}</b><span class="lp">otherwise: ${esc(T[k].goes_to)}</span></label>`).join('');
+    + `<b>${esc(T[k].label)}</b><span class="lp">${esc(T[k].goes_to)}</span></label>`).join('');
   const body = `<div class="lp">When the rules cannot tell what a request is, a small decision model can choose. `
     + `It only picks where the request goes; it never answers it.</div>`
-    + `<label class="trow"><input type="checkbox" id="rt-local" ${L.enabled ? 'checked' : ''}><b>Use a model on this PC</b>`
+    + `<label class="trow"><input type="checkbox" id="rt-local" ${L.enabled ? 'checked' : ''}><b>Use the tev decision model on this computer</b>`
     + `<span class="lp">${note}</span></label>`
     + `<label class="trow"><input type="checkbox" id="rt-jev" ${J.enabled ? 'checked' : ''} ${ROUTE.key_present ? '' : 'disabled'}>`
     + `<b>Use Jev (hosted)</b><span class="lp">${ROUTE.key_present ? 'The sentence is sent to OpenRouter.' : 'Needs an OpenRouter key under LLM keys.'}</span></label>`
@@ -732,9 +892,9 @@ function ytCard(){
     + `<span style="flex:1"></span>`
     + (a.where === 'folder' ? `<button class="btn" data-ytrm="${esc(a.tag)}">REMOVE</button>` : '')
     + `</div>`;
-  let body = `<div class="lp">Channels this PC can upload to. Each one keeps its own Google sign-in,
+  let body = `<div class="lp">Channels this computer can upload to. Each one keeps its own Google sign-in,
        stored here and nowhere else \u2014 an update leaves them signed in. Removing a channel forgets it
-       on this PC only; it does not touch anything at Google.</div>`;
+       on this computer only; it does not touch anything at Google.</div>`;
   body += YTA.length ? YTA.map(row).join('')
                      : `<div class="lp">No channels yet. Add one to turn on uploading.</div>`;
   body += `<div class="prow"><span style="flex:1"></span>`
@@ -766,25 +926,46 @@ async function expInit(){
   if(!s || !s.experimental){ b.hidden = true; return; }
   const on = s.experimental.on;
   b.innerHTML = `<div class="lh"><b>Experimental: personal learning (the R button)</b><span class="chip ${on?'warn':'ok'}">${on?'ON':'off'}</span></div>
-    <div class="lp">A personalising tool that watches how the Hub does things on this PC and practises in pretend apps. Off by default and hidden. It never presses anything by itself, and it is not part of the Hub's core settings.</div>
-    <div class="row"><button class="btn ${on?'stop':'go'}" id="exp-toggle" ${s.experimental.forced_on_by_environment?'disabled':''}>${on?'SWITCH OFF':'SWITCH ON'}</button><span class="lp" style="margin:0">${s.experimental.forced_on_by_environment?'held on by an environment variable':'shows or hides the R button'}</span></div>`;
+    <div class="lp">A personalising tool that watches how the Hub does things on this computer and practises in pretend apps. Off by default and hidden. It never presses anything by itself, and it is not part of the Hub's core settings.</div>
+    <div class="row"><button class="btn ${on?'stop':'go'}" id="exp-toggle" ${s.experimental.forced_on_by_environment?'disabled':''}>${on?'SWITCH OFF':'SWITCH ON'}</button><span class="lp" style="margin:0">${s.experimental.forced_on_by_environment?'held on by an environment variable':'lets the R panel\u2019s learning switches work; the R button is always on the dashboard'}</span></div>`;
   $('exp-toggle').onclick = async () => { try{ await jsend('POST','/api/yard/settings',{experimental:!on}); toast(on?'Experimental learning is off':'Experimental learning is on'); }catch(e){ toast(e.message); } expInit(); };
 }
-function extraTools(){
-  let h = '<div class="loc" id="exp-box"></div>';
-  const w = MCPS.find(x => x.name==='windows');
-  h += `<div class="loc" id="pc-control"><div class="lh"><b>PC control (Windows MCP)</b>${w ? `<span class="chip ${w.enabled?'warn':'ok'}">${w.enabled?'ON':'off'}</span>${w.installed?'':'<span class="chip error">program missing</span>'}` : '<span class="chip">not set up</span>'}</div>
-    <div class="lp">Lets agents click, type and use your desktop. Off by default — switch it on only while you need it.</div>
-    ${w && w.excluded_tools && w.excluded_tools.length ? `<div class="lp" style="margin-top:-4px">Excluded: ${esc(w.excluded_tools.join(', '))}.</div>` : ''}
-    ${w && w.installed ? `<div class="row"><button class="btn" id="mcp-probe">LIST ITS TOOLS (SAFE TEST)</button><button class="btn ${w.enabled?'stop':'go'}" id="mcp-toggle">${w.enabled?'SWITCH OFF':'SWITCH ON'}</button><span class="lp" style="margin:0">applies to the next step</span></div>` : '<div class="lp">Not installed on this machine.</div>'}</div>`;
-  if(HTTPS && HTTPS.available){
-    h += `<div class="loc"><div class="lh"><b>Phone microphone and sound (https)</b><span class="chip ${HTTPS.serving?'ok':'warn'}">${HTTPS.serving?'https is on':'not set up'}</span></div>
+function visionCard(){
+  return `<div class="loc" id="vision-tools"><div class="lh"><b>Learning and screen tools</b><span class="chip ${PERMS && PERMS.vision ? 'ok' : 'warn'}" id="vision-chip">${PERMS && PERMS.vision ? 'INSTALLED' : 'NOT INSTALLED'}</span></div>
+    <div class="lp">Needed by the R panel\u2019s learners, by recording a routine, and by the pictures kept for each step of a routine. Installs inside the Hub\u2019s folder.</div>
+    ${PERMS && PERMS.vision ? '' : `<div class="row"><button class="btn go" id="vision-install">INSTALL</button><span class="lp" style="margin:0" id="vision-msg"></span></div>`}</div>`;
+}
+function phoneCard(){
+  if(!(HTTPS && HTTPS.available)) return '';
+  return `<div class="loc"><div class="lh"><b>Phone microphone and sound (https)</b><span class="chip ${HTTPS.serving?'ok':'warn'}">${HTTPS.serving?'https is on':'not set up'}</span></div>
       <div class="lp">The microphone needs https. Open this on your phone:</div>
       <div class="lin"><input type="text" readonly value="${esc(HTTPS.url)}" id="https-url"><button class="btn" id="https-copy">COPY</button></div>
-      ${HTTPS.serving ? '' : `<div class="lp" style="margin-top:8px">Not serving yet. Run this once in a terminal on this PC: <code>${esc(HTTPS.command)}</code></div>`}</div>`;
-  }
+      ${HTTPS.serving ? '' : `<div class="row" style="margin-top:8px"><button class="btn go" id="https-on">TURN ON HTTPS</button><span class="lp" style="margin:0">runs <code>${esc(HTTPS.command)}</code>: Tailscale's own setting on this computer, kept across restarts</span></div>`}
+      ${HTTPSMSG ? `<div class="lp">${esc(HTTPSMSG)}</div>` : ''}</div>`;
+}
+function pcCards(){
+  let h = '<div class="loc" id="exp-box"></div>' + visionCard();
+  const w = MCPS.find(x => x.pc || x.name==='windows');
+  h += `<div class="loc" id="pc-control"><div class="lh"><b>PC control (${w && w.name === 'mac' ? 'this Mac' : 'Windows MCP'})</b>${w ? `<span class="chip ${w.enabled?'warn':'ok'}">${w.enabled?'ON':'off'}</span>${w.installed?'':'<span class="chip error">program missing</span>'}` : '<span class="chip">not set up</span>'}</div>
+    <div class="lp">Lets Talk and the agents open apps, read what is on screen, click and type on this computer, and keep what worked as a routine. Off by default: switch it on (here or the PC button on the dashboard) while you want it.</div>
+    ${w && w.excluded_tools && w.excluded_tools.length ? `<div class="lp" style="margin-top:-4px">Excluded: ${esc(w.excluded_tools.join(', '))}.</div>` : ''}
+    ${w && w.installed ? `<div class="row"><button class="btn" id="mcp-probe">LIST ITS TOOLS (SAFE TEST)</button><button class="btn ${w.enabled?'stop':'go'}" id="mcp-toggle">${w.enabled?'SWITCH OFF':'SWITCH ON'}</button><span class="lp" style="margin:0">applies to the next step</span></div>` : `<div class="lp">Not installed on this computer.</div><div class="row"><button class="btn go" id="mcp-install">INSTALL</button><span class="lp" style="margin:0" id="mcp-install-msg">installs inside the Hub\u2019s folder</span></div>`}
+    ${w && w.name === 'mac' ? `<div class="lp" style="margin-top:6px">macOS asks once before a program may read and press things on screen: System Settings &gt; Privacy &amp; Security &gt; Accessibility, switch on <b>Terminal</b> (the app the Hub was started from). Until then PC control answers with that reminder.</div>` : ''}</div>`;
+  if(w && w.name === 'mac') h += macPermsCard();
   h += routinesCard();
   return h;
+}
+// macOS asks once per kind of access, for Terminal (the app the Hub was started from). Each link opens that exact page of System Settings.
+function macPermsCard(){
+  const P = [['Accessibility', 'Privacy_Accessibility', 'click, type and read what is on screen (PC control, routines)', 'accessibility'],
+             ['Screen Recording', 'Privacy_ScreenCapture', 'window titles, the screen mirror, and the picture kept for each step', 'screen'],
+             ['Input Monitoring', 'Privacy_ListenEvent', 'recording a routine by watching your clicks and keys', 'input'],
+             ['Automation', 'Privacy_Automation', 'Music and Spotify playback, and the power menu (macOS asks the first time)', '']];
+  const st = k => { const v = PERMS && k ? PERMS[k] : null; return v === true ? '<span class="chip ok">ALLOWED</span>' : v === false ? '<span class="chip warn">NOT YET</span>' : '<span class="chip">asked when needed</span>'; };
+  return `<div class="loc"><div class="lh"><b>macOS permissions</b><span class="chip">for Terminal</span></div>
+    <div class="lp">macOS decides these, not the Hub. Switch on <b>Terminal</b> in each, then restart the Hub (close its Terminal window, double-click Agent Hub.command).</div>`
+    + P.map(p => `<div class="prow"><b>${p[0]}</b>${st(p[3])}<span class="lp" style="margin:0 8px">${p[2]}</span><span style="flex:1"></span>`
+      + `<a class="btn" href="x-apple.systempreferences:com.apple.preference.security?${p[1]}">OPEN</a></div>`).join('') + `</div>`;
 }
 let vt = {};
 function bind(){
@@ -809,7 +990,22 @@ function bind(){
   document.querySelectorAll('[data-clear]').forEach(b => b.onclick = () => { CUR[b.dataset.clear] = ''; render(); });
   document.querySelectorAll('[data-create]').forEach(b => b.onclick = async () => { try{ await jsend('POST','/api/fs/mkdir',{path:CUR[b.dataset.create]}); toast('Folder created'); const r = await jget('/api/locations'); DATA = r; render(); }catch(e){ toast(e.message); } });
   expInit();
-  const mt = $('mcp-toggle'); if(mt) mt.onclick = async () => { const w = MCPS.find(x=>x.name==='windows'), on = !w.enabled;
+  document.querySelectorAll('[data-signin]').forEach(b => b.onclick = async () => { b.disabled = true;
+    try{ const j = await jsend('POST', '/api/chat-engine/sign-in', {engine: b.dataset.signin}); ENGMSG = j.say; }catch(e){ ENGMSG = String(e.message||e); }
+    render(); setTimeout(async () => { try{ ENG = await jget('/api/chat-engine'); render(); }catch(e){} }, 20000); });
+  const ho = $('https-on'); if(ho) ho.onclick = async () => { ho.disabled = true; ho.textContent = 'TURNING ON\u2026';
+    try{ const j = await jsend('POST', '/api/phone-https', {}); HTTPS = j; HTTPSMSG = j.ok ? 'On. Open the address above on your phone.' : 'Did not turn on: ' + (j.log || ''); }
+    catch(e){ HTTPSMSG = String(e.message||e); } render(); };
+  const vi = $('vision-install'); if(vi) vi.onclick = async () => { vi.disabled = true; vi.textContent = 'INSTALLING\u2026';
+    try{ const r = await fetch('/api/setup/install/install-vision', {method:'POST'}); const j = await r.json();
+         $('vision-msg').textContent = j.ok ? 'Installed. Restart the Hub (the restart button) to use them.' : 'Not installed: ' + String(j.log || j.error || '').slice(-200); }
+    catch(e){ $('vision-msg').textContent = String(e.message||e); } finally{ vi.disabled = false; vi.textContent = 'INSTALL'; } };
+  const mi = $('mcp-install'); if(mi) mi.onclick = async () => { mi.disabled = true; mi.textContent = 'INSTALLING\u2026';
+    try{ const r = await fetch('/api/setup/install/install-mcp', {method:'POST'}); const j = await r.json();
+         $('mcp-install-msg').textContent = (j.ok ? 'Installed. ' : 'Not installed: ') + String(j.log || j.error || '').slice(-300);
+         try{ MCPS = (await jget('/api/mcp')).servers; }catch(e){} if(j.ok) render(); }
+    catch(e){ $('mcp-install-msg').textContent = String(e.message||e); } finally{ mi.disabled = false; mi.textContent = 'INSTALL'; } };
+  const mt = $('mcp-toggle'); if(mt) mt.onclick = async () => { const w = MCPS.find(x=>x.pc || x.name==='windows'), on = !w.enabled;
     if(on && !confirm('Switch PC control ON? Agents in any ask will be able to click, type and open apps until you switch it off.')) return;
     try{ const r = await jsend('POST','/api/mcp/windows/enabled',{enabled:on}); MCPS = r.servers; render(); toast(on?'PC control is ON':'PC control is off'); }catch(e){ toast(e.message); } };
   const mp = $('mcp-probe'); if(mp) mp.onclick = async () => { mp.disabled = true; mp.textContent = 'STARTING IT…'; try{ const r = await jsend('POST','/api/mcp/windows/probe'); toast('It answered: '+r.tools.length+' tools (' + r.tools.join(', ') + ')'); }catch(e){ toast('Test failed: '+e.message); } mp.disabled = false; mp.textContent = 'LIST ITS TOOLS (SAFE TEST)'; };
@@ -859,7 +1055,7 @@ window.addEventListener('hashchange', () => {
   if(want && want !== SEC && SECTIONS.some(x => x.id === want)){ SEC = want; render(); }
 });
 
-load().catch(e => { $('main').innerHTML = '<div class="err">Could not load settings: '+esc(e.message)+'</div>'; });
+load().then(() => { if(!PARTS) loadParts(); }).catch(e => { $('main').innerHTML = '<div class="err">Could not load settings: '+esc(e.message)+'</div>'; });
 </script></body></html>"""
 
 

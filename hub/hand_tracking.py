@@ -111,8 +111,11 @@ async def api_install(request):
         raise web.HTTPBadRequest(text='Confirm the hand-tracking download first')
     try:
         result = await asyncio.get_running_loop().run_in_executor(None, install)
-    except Exception:
-        raise web.HTTPBadGateway(text='Hand-tracking download failed. Nothing was enabled; try again.')
+    except Exception as exc:
+        why = str(exc)
+        if 'CERTIFICATE_VERIFY_FAILED' in why:
+            why = "this computer's Python has no trusted certificates (restart the Hub from its launcher, which adds them)"
+        raise web.HTTPBadGateway(text=f'Hand-tracking download failed: {why[:200]}. Nothing was enabled; try again.')
     return web.json_response(result)
 
 
@@ -150,7 +153,7 @@ async def asset(request):
     return response
 
 # A click made by script is not a click made by a person: browsers refuse file pickers, media play and similar for it. A hand press that lands on one of
-# those asks for a real click here. Windows only; it refuses unless the Hub's own window is in front, restores the mouse pointer afterwards, and is rate limited.
+# those asks for a real click here. Windows and macOS (on a Mac: PC control installed, Accessibility allowed); it refuses unless the Hub's own window is in front, restores the mouse pointer afterwards, and is rate limited.
 _last_os_click = [0.0]
 
 
@@ -181,11 +184,31 @@ def _real_click(x: int, y: int) -> None:
     u.SetCursorPos(old.x, old.y)
 
 
+def _mac_front_title() -> str:
+    from .features import screen_mac as SM
+    wid = SM.foreground()
+    return next((w['title'] + ' ' + w['exe'] for w in SM.list_windows() if w['id'] == wid), '')
+
+
+def _mac_click(x: int, y: int) -> None:
+    """The page sends device pixels (CSS pixels times devicePixelRatio); a Mac clicks in points, so it is scaled back."""
+    import Quartz as Q
+    disp = Q.CGMainDisplayID()
+    scale = (Q.CGDisplayPixelsWide(disp) / Q.CGDisplayBounds(disp).size.width) or 1.0
+    px, py = x / scale, y / scale
+    old = Q.CGEventGetLocation(Q.CGEventCreate(None))
+    for kind in (Q.kCGEventLeftMouseDown, Q.kCGEventLeftMouseUp):
+        Q.CGEventPost(Q.kCGHIDEventTap, Q.CGEventCreateMouseEvent(None, kind, (px, py), Q.kCGMouseButtonLeft))
+    time.sleep(0.05)
+    Q.CGEventPost(Q.kCGHIDEventTap, Q.CGEventCreateMouseEvent(None, Q.kCGEventMouseMoved, old, Q.kCGMouseButtonLeft))
+
+
 @routes.post('/api/hands/os-click')
 async def os_click(request: web.Request) -> web.Response:
     import sys
-    if sys.platform != 'win32':
-        raise web.HTTPNotImplemented(text='a real click is only available on Windows')
+    mac = sys.platform == 'darwin'
+    if sys.platform != 'win32' and not mac:
+        raise web.HTTPNotImplemented(text='a real click is available on Windows and macOS')
     try:
         b = await request.json()
         x, y = int(b['x']), int(b['y'])
@@ -196,9 +219,9 @@ async def os_click(request: web.Request) -> web.Response:
     now = time.time()
     if now - _last_os_click[0] < 0.4:
         raise web.HTTPTooManyRequests(text='one real click at a time')
-    title = await asyncio.get_running_loop().run_in_executor(None, _foreground_title)
+    title = await asyncio.get_running_loop().run_in_executor(None, _mac_front_title if mac else _foreground_title)
     if 'agent hub' not in title.casefold():
         return web.json_response({'ok': False, 'why': 'the Hub window is not in front, so nothing was clicked', 'front': title[:60]})
     _last_os_click[0] = now
-    await asyncio.get_running_loop().run_in_executor(None, _real_click, x, y)
+    await asyncio.get_running_loop().run_in_executor(None, _mac_click if mac else _real_click, x, y)
     return web.json_response({'ok': True})

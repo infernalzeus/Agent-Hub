@@ -121,7 +121,8 @@ pre.formula{font:11.5px/1.5 Consolas,monospace;color:#9fe7c0;margin-top:6px;whit
 .fold{margin-top:10px;border:1px dashed rgba(0,230,118,.3);border-radius:8px}.fold.over{background:rgba(0,230,118,.1);border-color:var(--accent)}.fhead{cursor:pointer;padding:7px 10px;color:var(--accent);font:700 10px Orbitron,monospace;letter-spacing:.08em}.finner{padding:0 6px 6px}.rc[draggable=true]{cursor:grab}.term .tl::before{content:"> ";color:var(--amber)}
 </style><link rel="stylesheet" href="/theme.css"></head><body><main>
 <div class="hdr"><div class="band"><div class="row" id="topbar" style="margin:0"><span class="chip part">EXPERIMENTAL</span><button id="top-shadow" type="button" aria-pressed="false"></button><span class="mute" id="top-note"></span></div></div>
-<div class="tabs" role="tablist"><button type="button" data-tab="overview" class="on">OVERVIEW</button><button type="button" data-tab="yard">YARD</button><button type="button" data-tab="teach">TEACH</button><button type="button" data-tab="routines">ROUTINES</button><button type="button" data-tab="scores">SCORES</button><button type="button" data-tab="models">MODELS</button></div></div>
+<div class="tabs" role="tablist"><button type="button" data-tab="overview" class="on">OVERVIEW</button><button type="button" data-tab="yard">YARD</button><button type="button" data-tab="teach">TEACH</button><button type="button" data-tab="routines">ROUTINES</button><button type="button" data-tab="scores">SCORES</button><button type="button" data-tab="models">MODELS</button><button type="button" data-tab="learner">LEARNER</button></div></div>
+<section id="tab-learner" hidden><iframe id="learnerframe" data-src="/yard/learner" title="The Hub learner" style="width:100%;height:calc(100vh - 90px);border:0;background:transparent"></iframe></section>
 
 <section id="tab-overview"><div id="ovlist" class="term"></div></section>
 
@@ -531,11 +532,11 @@ pre.formula{font:11.5px/1.5 Consolas,monospace;color:#9fe7c0;margin-top:6px;whit
     fit(box);}
 
   // ---- tabs
-  const TABS=['overview','yard','teach','routines','scores','models'];
+  const TABS=['overview','yard','teach','routines','scores','models','learner'];
   let readied=false;function ready(){if(readied)return;readied=true;try{parent.postMessage({hubReady:true},location.origin);}catch(e){}}
   function tab(name){let first=null;if(!TABS.includes(name))name='overview';document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('on',b.dataset.tab===name));
     TABS.forEach(n=>$('tab-'+n).hidden=n!==name);if(name==='yard')first=flowStart();else flowStop();
-    if(name==='teach'){const f=$('teachframe');if(!f.src)f.src=f.dataset.src;}if(name==='overview')first=overview();if(name==='routines'){first=routines();liveTasks();}if(name==='scores')first=scores();if(name==='models')first=models();try{localStorage.setItem('hub-rl-tab',name);}catch(e){}
+    if(name==='teach'){const f=$('teachframe');if(!f.src)f.src=f.dataset.src;}if(name==='learner'){const f=$('learnerframe');if(!f.src)f.src=f.dataset.src;}if(name==='overview')first=overview();if(name==='routines'){first=routines();liveTasks();}if(name==='scores')first=scores();if(name==='models')first=models();try{localStorage.setItem('hub-rl-tab',name);}catch(e){}
     return Promise.resolve(first);}
   document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>tab(b.dataset.tab));
   let first='overview';try{first=localStorage.getItem('hub-rl-tab')||'overview';}catch(e){}

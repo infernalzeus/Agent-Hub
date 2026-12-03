@@ -41,6 +41,7 @@ from . import llm_keys as LLMK
 from .. import runtime as RT
 from . import opencode as OCM   # reuse worktree / model / merge / materialize helpers
 from . import claude_runtime as CRT   # second runtime: Claude Code CLI, alongside OpenCode
+from . import codex_runtime as XRT    # third runtime: Codex CLI
 
 routes = web.RouteTableDef()
 
@@ -102,7 +103,7 @@ class Mission:
     agent: str
     kind: str                       # "single" | "team" | "parallel" | "orchestrator"
     status: str                     # see _ACTIVE + needs_input/plan_ready (orchestrator) + awaiting_review/applied/discarded/failed/timed_out
-    runtime: str = "opencode"       # "opencode" | "claude-code" — which agent backend runs it
+    runtime: str = "opencode"       # "opencode" | "claude-code" | "codex" — which agent backend runs it
     worktree: str = ""
     branch: str = ""
     base_branch: str = ""
@@ -713,6 +714,57 @@ def _segment_text(jsonl: Path, tail: int = 500) -> str:
     return "\n".join(out).strip()[-tail:]
 
 
+# ── which engine runs a mission ────────────────────────────────────────────
+# The agent structure (roster, Viktor's plan, the private copy, checks, review, APPLY) is the same for every engine; each
+# engine is only an adapter: opencode.py, claude_runtime.py, codex_runtime.py. Each has its own models (OpenCode: its
+# providers, this computer's Ollama models and the free cloud ones; Claude Code and Codex: the ones your sign-in has).
+RUNTIMES = ("opencode", "claude-code", "codex")
+RUNTIME_ORDER = ("opencode", "claude-code", "codex")     # used when none is chosen, or the chosen one is not installed
+_RUNTIME_NAME = {"opencode": "OpenCode", "claude-code": "Claude Code", "codex": "Codex"}
+
+
+def runtime_installed(rt: str) -> bool:
+    if rt == "opencode":
+        return Path(OCM.OPENCODE_EXE).is_file()
+    from .. import cli_tools as _CT
+    return bool(_CT.find({"claude-code": "claude", "codex": "codex"}.get(rt, "")))
+
+
+def pick_runtime(runtime: "str | None", model: "str | None") -> "tuple[str, str | None]":
+    """The engine a mission runs on: the one asked for when it is installed, else the first installed one. A model id
+    belongs to one engine, so it is dropped when the engine changes. Raises with what to install when none is here."""
+    want = runtime if runtime in RUNTIMES else None
+    if want and runtime_installed(want):
+        return want, model
+    for rt in RUNTIME_ORDER:
+        if runtime_installed(rt):
+            if want:
+                logger.info("missions: %s is not installed - this mission runs on %s", _RUNTIME_NAME[want], _RUNTIME_NAME[rt])
+            return rt, None
+    raise RuntimeError("Missions need one agent engine, and none is installed: OpenCode, Claude Code or Codex. "
+                       "Settings > Models & agents installs OpenCode and shows how to add the others.")
+
+
+def runtime_choices() -> "list[dict]":
+    """For the mission form: each engine, whether it is here, and its models. OpenCode's list is the existing one."""
+    return [
+        {"id": "opencode", "name": "OpenCode", "installed": runtime_installed("opencode"), "models": None,
+         "note": "Your OpenCode providers, this computer's Ollama models and the free cloud models."},
+        {"id": "claude-code", "name": "Claude Code", "installed": runtime_installed("claude-code"),
+         "models": [{"id": "", "name": "Claude Code's default"}, {"id": "opus", "name": "Opus"},
+                    {"id": "sonnet", "name": "Sonnet"}, {"id": "haiku", "name": "Haiku"}],
+         "note": "Runs on your Claude sign-in. Same agents, same private copy, same review and APPLY."},
+        {"id": "codex", "name": "Codex", "installed": runtime_installed("codex"),
+         "models": [{"id": "", "name": "Codex's default (your Codex settings)"}],
+         "note": "Runs on your Codex sign-in. Same agents, same private copy, same review and APPLY. Type a model id to pin one."},
+    ]
+
+
+@routes.get("/api/missions/runtimes")
+async def api_runtimes(request: web.Request) -> web.Response:
+    return web.json_response({"runtimes": runtime_choices(), "default": next((r["id"] for r in runtime_choices() if r["installed"]), None)})
+
+
 # ── dispatch / run ────────────────────────────────────────────────────────
 async def dispatch(project: dict, brief: str, agent: str, kind: str,
                    model: str | None = None, parent_id: str | None = None,
@@ -721,6 +773,7 @@ async def dispatch(project: dict, brief: str, agent: str, kind: str,
                    group_id: str | None = None,
                    runtime: str = "opencode", profile: str = "code",
                    reference: bool = False, autonomy: str = "plan") -> Mission:
+    runtime, model = pick_runtime(runtime, model)          # whatever is installed, when the asked-for one is not
     mid = _new_id()
     src = Path(project["path"])
     if not src.is_dir():
@@ -731,7 +784,7 @@ async def dispatch(project: dict, brief: str, agent: str, kind: str,
     m = Mission(id=mid, project_slug=project["slug"], project_path=str(src),
                 project_name=project["name"], brief=brief, agent=agent, kind=kind,
                 status="blocked" if depends_on else "running",
-                runtime=runtime if runtime in ("opencode", "claude-code") else "opencode",
+                runtime=runtime if runtime in RUNTIMES else "opencode",
                 worktree=str(wt["worktree"]), branch=wt["branch"], base_branch=wt["base"],
                 parent_id=parent_id, model=model, depends_on=list(depends_on or []),
                 agents=list(agents or []), group_id=group_id,
@@ -1127,6 +1180,8 @@ async def _prepare(m: Mission, wt: Path, data_dir: Path) -> None:
             logger.warning("missions %s: reference library not attached: %s", m.id, exc)
     roster = agent_knowledge.default_team().get("roster") or []
     names = list(dict.fromkeys(roster + list(agent_knowledge.UTILITY_AGENTS)))
+    if m.runtime == "codex":
+        return   # Codex has no agent files: the persona goes at the top of each brief (codex_runtime.brief_with_persona)
     if m.runtime == "claude-code":
         try:
             CRT.materialize_agents(wt, names, agent_knowledge._load_persona)
@@ -1412,6 +1467,70 @@ async def _stream_one_claude(m: Mission, wt: Path, data_dir: Path, agent: str, b
     return rc, stop
 
 
+async def _stream_one_codex(m: Mission, wt: Path, data_dir: Path, agent: str, brief: str,
+                            *, phase: str = "") -> tuple[int, bool]:
+    """The Codex counterpart to `_stream_one_claude`: same return contract and the same event sink. Codex's own events are
+    translated to the OpenCode shape the feed reads (codex_runtime.translate); the untouched ones go to codex.jsonl."""
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    model = m.model if m.model and "/" not in m.model else None   # skip opencode-shaped ids
+    cmd = XRT.build_cmd(model=model)
+    logger.info("missions %s: codex %s%s  (%s)", m.id, agent, f" [{phase}]" if phase else "", brief[:70])
+    jsonl = data_dir / "mission.jsonl"
+    raw_log = data_dir / "codex.jsonl"
+    errlog = data_dir / "mission.log"
+    _mark_run(jsonl, agent, model or "codex default", phase, "codex")
+    try:
+        errf = open(errlog, "a", encoding="utf-8")
+    except Exception:
+        errf = asyncio.subprocess.DEVNULL
+    proc = await asyncio.create_subprocess_exec(
+        *cmd, cwd=str(wt), env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=errf, limit=_PIPE_LIMIT,
+        creationflags=0x08000000 if os.name == "nt" else 0)
+    _assign_to_job(proc.pid)
+    m.pid = proc.pid
+    S.procs[m.id] = proc
+    try:
+        proc.stdin.write(XRT.brief_with_persona(agent, brief, agent_knowledge._load_persona).encode("utf-8"))
+        await proc.stdin.drain()
+        proc.stdin.close()
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        pass
+    stop = False
+    if phase:
+        S.events[m.id].append({"type": "step_start", "part": {"phase": phase}})
+    try:
+        with open(jsonl, "a", encoding="utf-8") as jf, open(raw_log, "a", encoding="utf-8") as rf:
+            async for raw in _lines(proc.stdout):
+                line = raw.decode("utf-8", "replace")
+                rf.write(line)
+                rf.flush()
+                try:
+                    ev = json.loads(line.strip())
+                except Exception:
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                for out in XRT.translate(ev):
+                    jf.write(json.dumps(out) + "\n")
+                    S.events[m.id].append(out)
+                jf.flush()
+                if not m.session_id:
+                    sid = XRT.extract_session_id(ev)
+                    if sid:
+                        m.session_id = sid
+                err = XRT.error_text(ev)
+                if err:
+                    m.error = err
+                if XRT.is_stop_event(ev):
+                    stop = True
+    except Exception as exc:
+        logger.info("missions %s: codex stream ended: %s", m.id, exc)
+    rc = await proc.wait()
+    S.procs.pop(m.id, None)
+    return rc, stop
+
+
 async def _stream_resilient_claude(m: Mission, wt: Path, data_dir: Path, agent: str, brief: str,
                                    *, phase: str = "") -> tuple[int, bool]:
     """`-p` mode is documented to exit on its own (unlike `opencode run`), and
@@ -1422,7 +1541,8 @@ async def _stream_resilient_claude(m: Mission, wt: Path, data_dir: Path, agent: 
     rc, stop = 1, False
     for attempt in range(3):
         m.error = ""
-        rc, stop = await _stream_one_claude(m, wt, data_dir, agent, brief, phase=phase)
+        one = _stream_one_codex if m.runtime == "codex" else _stream_one_claude
+        rc, stop = await one(m, wt, data_dir, agent, brief, phase=phase)
         if rc == 0 or stop:
             return rc, stop
         if not _looks_transient(m.error):
@@ -1430,7 +1550,7 @@ async def _stream_resilient_claude(m: Mission, wt: Path, data_dir: Path, agent: 
         if attempt < 2:
             wait = 3 * (attempt + 1) ** 2
             S.events[m.id].append({"type": "error", "error":
-                f"claude: transient error — retrying in {wait}s ({attempt + 1}/2)"})
+                f"{_RUNTIME_NAME.get(m.runtime, m.runtime)}: transient error — retrying in {wait}s ({attempt + 1}/2)"})
             await asyncio.sleep(wait)
     return rc, stop
 
@@ -1552,7 +1672,7 @@ async def _stream_resilient(m: Mission, wt: Path, data_dir: Path, agent: str, br
     backoff, then walks the model chain. A real (code) failure returns straight
     away — no point retrying that."""
     m.phase_started = time.time()
-    if m.runtime == "claude-code":
+    if m.runtime in ("claude-code", "codex"):                   # one adapter each; the same retry rules
         return await _stream_resilient_claude(m, wt, data_dir, agent, brief, phase=phase)
     try:
         ws_model = json.loads(Path(OCM.OPENCODE_CONFIG).read_text(encoding="utf-8")).get("model")
@@ -2122,7 +2242,9 @@ Case B — otherwise, the plan: {"missions":[{"id":"m1","agent":"<exact name fro
 Output only the JSON object."""
 
 
-_OLLAMA_APP = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama app.exe"
+# Where the Ollama desktop app lives on this OS (Windows: per-user install; macOS: the app bundle).
+_OLLAMA_APP = (Path("/Applications/Ollama.app") if sys.platform == "darwin"
+               else Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama app.exe")
 _ollama_starting: asyncio.Lock | None = None
 # Set only when *this hub* launched Ollama. The idle-stop below will only ever
 # stop an Ollama that this process started: one you opened yourself is yours.
@@ -2191,11 +2313,14 @@ async def _ensure_ollama(wait: float = 30.0) -> bool:
     async with _ollama_starting:
         if await up():
             return True
-        if not _OLLAMA_APP.is_file():
+        if not _OLLAMA_APP.exists():                                   # a file on Windows, an .app folder on macOS
             return False
         try:
-            subprocess.Popen([str(_OLLAMA_APP)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             creationflags=0x00000008 | 0x00000200)          # DETACHED_PROCESS | NEW_PROCESS_GROUP
+            if sys.platform == "darwin":
+                subprocess.Popen(["open", "-a", str(_OLLAMA_APP)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                subprocess.Popen([str(_OLLAMA_APP)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 creationflags=0x00000008 | 0x00000200)      # DETACHED_PROCESS | NEW_PROCESS_GROUP
             logger.info("missions: Ollama was not running — started it")
             global _ollama_hub_started
             _ollama_hub_started = time.time()
@@ -2577,7 +2702,7 @@ async def _direct_step(m: Mission, st: dict, wt: Path, jsonl: Path, brief: str, 
 async def _direct_ok(m: Mission, agent: str, wt: Path) -> bool:
     """Can this agent's step be ONE direct model call (no tool loop)? Writing/reviewing roles yes; coder/tester only while the
     whole project fits in a prompt; analyst/researcher when a wiki reference is attached."""
-    if not DIRECT_STEPS:
+    if not DIRECT_STEPS or m.runtime != "opencode":       # Claude Code / Codex chosen: every step runs on that engine
         return False
     if not (_is_direct(agent) or (m.reference and agent in ("analyst", "researcher"))):
         return False
@@ -3028,6 +3153,30 @@ async def continue_(mid: str, msg: str) -> None:
     if not m:
         raise web.HTTPNotFound(text="no such mission")
     wt = Path(m.worktree)
+    if m.runtime in ("claude-code", "codex"):
+        # A conversation with the same agent in the same private copy: its earlier changes are still there; it is told what it was
+        # asked, what it said last, and what the owner says now. Works the same on Claude Code and Codex (no resume flag needed).
+        data_dir = wt / ".ocdata"
+        last = _segment_text(data_dir / "mission.jsonl", tail=3000)
+        brief = (f"You are continuing earlier work in this same working copy; your changes so far are still in it (see `git diff`).\n\n"
+                 f"WHAT YOU WERE ASKED FIRST:\n{m.brief[:6000]}\n\nWHAT YOU SAID AT THE END LAST TIME:\n{last or '(nothing)'}\n\n"
+                 f"THE OWNER NOW SAYS:\n{msg}")
+        m.status, m.ended, m.error = "running", None, ""
+        S.save(m)
+
+        async def _again() -> None:
+            rc, stop = 1, False
+            try:
+                rc, stop = await _stream_resilient(m, wt, data_dir, m.agent, brief, phase="follow-up")
+            except Exception as exc:  # noqa: BLE001
+                m.error = str(exc)[:300]
+            m.exit_code = rc
+            m.ended = time.time()
+            m.changed_files = await OCM.ak_status.worktree_changed_files(wt)
+            m.status = "awaiting_review" if (rc == 0 or stop) and not m.error else "failed"
+            S.save(m)
+        asyncio.create_task(_again())
+        return
     env = os.environ.copy()
     env["XDG_DATA_HOME"] = str(wt / ".ocdata")
     env["OPENCODE_CONFIG"] = str(wt / "opencode.json")
@@ -3341,9 +3490,20 @@ async def ask_scratch(agent: str, brief: str, timeout: float = 120.0) -> str:
     # does not fail fast: it retries for over a minute and then reports nothing.
     # That is exactly what the first live run of this did. Missions guard against
     # it; the answer rung had skipped the guard.
-    if not await _ensure_ollama():
-        raise RuntimeError("the local model is not running and could not be started")
-    touch_ollama()
+    from . import chat_engine as CE
+    eng = await CE.answer_engine()          # the person's choice, else whatever is installed here (raises with what to install)
+    if eng in CE.CLI:
+        return await CE.ask_as(eng, agent, brief, timeout)
+    if eng == "ollama":                     # no OpenCode: the local model answers on its own
+        if not await _ensure_ollama():
+            raise RuntimeError("the local model is not running and could not be started")
+        touch_ollama()
+        return await CE.ask_local(agent, brief, timeout)
+    if CE.needs_ollama():                   # only when the answer's model actually goes through Ollama
+        if not await _ensure_ollama():
+            raise RuntimeError("the local model is not running and could not be started")
+        touch_ollama()
+    pinned = CE.scratch_model()
     wt = OCM.SCRATCH_DIR
     wt.mkdir(parents=True, exist_ok=True)
     if not (wt / ".git").exists():
@@ -3358,7 +3518,7 @@ async def ask_scratch(agent: str, brief: str, timeout: float = 120.0) -> str:
     _path_with_python(env)
     started = time.time()
     proc = await asyncio.create_subprocess_exec(
-        OCM.OPENCODE_EXE, "run", "--dir", str(wt), "--agent", agent, "--format", "json", brief,
+        OCM.OPENCODE_EXE, "run", "--dir", str(wt), "--agent", agent, "--format", "json", *(["-m", pinned] if pinned else []), brief,
         cwd=str(wt), env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
     _assign_to_job(proc.pid)
     try:
@@ -3414,7 +3574,7 @@ async def api_dispatch(request: web.Request) -> web.Response:
         raise web.HTTPBadRequest(text="a brief is required")
     kind = b.get("kind") if b.get("kind") in ("single", "team", "parallel", "orchestrator") else "single"
     model = b.get("model") or None
-    runtime = b.get("runtime") if b.get("runtime") in ("opencode", "claude-code") else "opencode"
+    runtime = b.get("runtime") if b.get("runtime") in RUNTIMES else None   # none chosen: the first engine installed here
 
     # project refs — a list for orchestrator, one for the rest
     refs = b.get("projects") or ([b["project"]] if b.get("project") else [])
@@ -3775,6 +3935,38 @@ async def api_set_model_policy(request: web.Request) -> web.Response:
     b = await _body(request)
     agent_knowledge.set_model_policy((b.get("policy") or "auto").strip())
     return web.json_response({"ok": True, "policy": agent_knowledge.model_policy()})
+
+
+@routes.get("/api/chat-engine")
+async def api_get_chat_engine(request: web.Request) -> web.Response:
+    """Who answers chat: the person's choice, and which choices this machine can use right now."""
+    from . import chat_engine as CE
+    return web.json_response(CE.status())
+
+
+@routes.post("/api/chat-engine/sign-in")
+async def api_sign_in(request: web.Request) -> web.Response:
+    """Open the chosen command's own sign-in in a terminal window. Only on the person's press."""
+    from . import chat_engine as CE
+    b = await _body(request)
+    eng = str(b.get("engine") or "")
+    if eng not in CE.CLI:
+        raise web.HTTPBadRequest(text="engine must be claude-code or codex")
+    try:
+        return web.json_response({"ok": True, "say": CE.open_sign_in(eng)})
+    except RuntimeError as exc:
+        return web.json_response({"ok": False, "say": str(exc)})
+
+
+@routes.post("/api/chat-engine")
+async def api_set_chat_engine(request: web.Request) -> web.Response:
+    from . import chat_engine as CE
+    b = await _body(request)
+    try:
+        CE.set_engine(str(b.get("engine") or "follow"))
+    except ValueError as exc:
+        raise web.HTTPBadRequest(text=str(exc))
+    return web.json_response(CE.status())
 
 
 @routes.get("/api/llm/status")

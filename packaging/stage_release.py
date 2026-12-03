@@ -30,7 +30,8 @@ LEFT_OUT_KINDS = {'.ogg', '.wav', '.mp3', '.ttf', '.onnx', '.wasm', '.task', '.l
 KNOWN_TOP_LEVEL = {'hub', 'file-browser', 'youtube', 'packaging', 'tools', 'docs', 'release', 'data', 'logs', '__pycache__', 'app.py', 'conftest.py', 'requirements.txt', 'requirements-youtube.txt',
                    'favicon.png', 'favicon-64.png', 'favicon-256.png', 'favicon.ico', 'desktop.ini', 'Build-Release.cmd', 'release-evidence.json', 'README.md', 'SETUP.md', 'PLAN.md', 'STATE.md',
                    'PLAN_AND_STATE.md', 'hub-arch.canvas', 'hub-overview.canvas', 'hub-overview.svg', 'register-agenthub-protocol.reg', 'register-agenthub-protocol.reg.example',
-                   'Agent Hub.vbs', 'Agent Hub.local.vbs', 'Agent Hub.local.vbs.example'}
+                   'Agent Hub.vbs', 'Agent Hub.local.vbs', 'Agent Hub.local.vbs.example',
+                   'Agent Hub.command', 'Agent Hub.local.sh'}                       # the Mac launcher: run from the folder; the Windows installer does not carry it
 
 
 def git_ignored(root: Path) -> "set[str]":

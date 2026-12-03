@@ -524,8 +524,13 @@ def model_policy() -> str:
 
 
 def set_model_policy(policy: str) -> None:
-    POLICY_FILE.write_text(json.dumps({"policy": (policy or "auto").strip()}, indent=2),
-                           encoding="utf-8")
+    try:                                          # keep the other choices in this file (the chat engine) as they are
+        cur = json.loads(POLICY_FILE.read_text(encoding="utf-8"))
+        cur = cur if isinstance(cur, dict) else {}
+    except Exception:
+        cur = {}
+    cur["policy"] = (policy or "auto").strip()
+    POLICY_FILE.write_text(json.dumps(cur, indent=2), encoding="utf-8")
 
 
 def _paid_provider_model() -> str | None:

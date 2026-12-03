@@ -35,8 +35,13 @@ they ship inside the installer.
 Then, to reach it from your phone: install Tailscale on the PC and the phone, sign both
 into the same private network, open the Hub address and save it to your home screen.
 
-> **Windows gets everything.** macOS and Linux run the Hub, agents, files and media;
-> desktop control is Windows-only and is hidden there rather than offered and broken.
+> **One protocol, two implementations.** PC control speaks the same tools on Windows (Windows MCP) and on a Mac
+> (the Hub's own `hub/mac_control/server.py`): App, Snapshot, Click, Type, Shortcut, Scroll, Move, Drag, Wait, with the
+> same arguments and text formats. The screen functions behind the screen mirror, step pictures and the routine
+> recorder are one set of functions (`hub/features/window_mirror.py`) with a Windows implementation and a Mac one
+> (`hub/features/screen_mac.py`). So routines, the desktop agent, the screen mirror, the recorder and the power menu
+> behave the same on both. A Mac needs Terminal allowed once under Accessibility, Screen Recording, Input Monitoring
+> and Automation (Settings → PC control & learning has a button for each). Linux runs the Hub, agents, files and media.
 > See [`hub/platforms.py`](hub/platforms.py).
 
 ---
@@ -88,7 +93,13 @@ macOS / Linux, press COMPILE. It bumps the patch version, writes the changelog, 
 notes into the installer, and — if you tick Publish — creates a draft GitHub release with
 the installer attached.
 
-macOS and Linux build on GitHub Actions, because PyInstaller cannot cross-compile.
+macOS and Linux build on GitHub Actions, because PyInstaller cannot cross-compile: ticking
+macOS in the dialog (or pushing a `v*` tag) makes GitHub's own Mac build the `.dmg`. Nothing is
+built on a Mac by hand.
+
+**Anything new on the dashboard must reach the installer too.** A new optional tool needs its
+install step in the setup wizard and banner (`hub/features/setup_actions.py`, `packaging/payloads.json`),
+and new runtime state must be listed as private in `packaging/stage_release.py`.
 
 Full detail, and how to change what ships inside the installer:
 [`packaging/BUILDING.md`](packaging/BUILDING.md).
@@ -170,6 +181,43 @@ unwired, the Hub says so there directly instead of a card just failing.
 > down/restart/sleep/lock) is protected only by `HUB_POWER_PIN` — leave it empty and the
 > menu is open to anyone who can reach the Hub, so set a PIN in `local_settings.py` before
 > exposing it anywhere.
+
+---
+
+## Which file to double-click (running from a git clone)
+
+| Computer | Double-click | What it does |
+|---|---|---|
+| **Windows** | `Agent Hub.vbs` | Starts the Hub hidden, opens its window, restarts it when you press ⟳ |
+| **macOS** | `Agent Hub.command` | First run makes the Hub's own Python environment in `.venv/` (inside this folder) and installs `aiohttp`; then starts the Hub, opens it in your browser, restarts it when you press ⟳. The Terminal window *is* the Hub: close it to stop. First time only: right-click → **Open** |
+
+Both stay inside this folder. Optional parts are **not** installed by the launcher: add them from inside the Hub when
+you want them. Nothing needs a code file edited:
+
+| What | Where in the Hub |
+|---|---|
+| Agent engines: OpenCode (INSTALL, inside this folder), Claude Code, Codex (how to install and sign in), API keys | Settings → Models & agents |
+| A chat model on this computer (DOWNLOAD through Ollama), the tev decision model | Settings → Models & agents |
+| Voices, Whisper, YouTube tools | the setup banner's INSTALL buttons |
+| PC control: Windows MCP on Windows, the Hub's own Mac version on a Mac (INSTALL; on a Mac, the macOS permissions card opens each permission) | Settings → PC control & learning |
+| Learning and screen tools (numpy, Pillow: the R panel, recording routines, step pictures) | Settings → PC control & learning |
+| Power-menu PIN (Windows has the power menu) | Settings → Agent Hub |
+| Shared drive (`\\server\share` or `smb://server/share`), shown on the File Browser card | Settings → Files |
+| Folders for projects, downloads, outputs | Settings → Projects / Files |
+
+**The agents work with whatever is here.** Any one of OpenCode, Claude Code, Codex or a local chat model is enough for
+chat and research answers. Missions run on the engine you pick on the mission (OpenCode, Claude Code or Codex,
+each with its own models), or on the first one installed. The agents, the private copy, review and APPLY are the same
+on every engine; each engine is one small adapter (`hub/features/opencode.py`, `claude_runtime.py`, `codex_runtime.py`). With nothing set up,
+the Hub says what is missing and where to add it.
+
+Machine-only settings sit in git-ignored files next to the launcher: `Agent Hub.local.vbs` on Windows, `Agent Hub.local.sh`
+on macOS (`PYTHON=…`, `PORT=…`, `APP_URL=https://your-mac.your-tailnet.ts.net`).
+
+**Who answers chat is your choice, at any time.** Agency → *All agents use* picks the model missions run on (Auto, Free
+cloud, Local, or a pinned model). Agency → *Chat answers by* picks what answers you in TALK: the same as all agents, this
+computer's model, the free cloud models, or your own **Claude Code** or **Codex** sign-in (the `claude` / `codex` command,
+the same way the Doctor runs). Nothing is fixed in code.
 
 ---
 

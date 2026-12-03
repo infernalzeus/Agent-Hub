@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import time
 from pathlib import Path
 
@@ -179,8 +180,16 @@ def to_gray(image):
 
 
 def _grab():
-    from PIL import ImageGrab                      # lazy, Windows-local
-    return ImageGrab.grab()
+    from PIL import ImageGrab                      # lazy; Windows and macOS
+    img = ImageGrab.grab()
+    if sys.platform == "darwin":
+        # A Retina screen is captured at twice the size of the points that clicks and the recorder use. Scaled back here, so a crop,
+        # a match and a click all mean the same place.
+        from . import screen_mac as SM
+        w, h = SM.screen_points()
+        if w and img.width > w * 1.2:
+            img = img.resize((int(w), int(h)))
+    return img
 
 
 # ── the two backends ─────────────────────────────────────────────────────────────────────────────────────────────────

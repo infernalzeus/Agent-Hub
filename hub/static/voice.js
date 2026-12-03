@@ -31,7 +31,7 @@
       const r = await fetch(u, { method: 'POST', signal: controller.signal,
         headers: { 'Content-Type': raw === 'audio' ? (b.type || 'audio/webm') : 'application/json' },
         body: raw === 'audio' ? b : JSON.stringify(b || {}) });
-      if (!r.ok) throw new Error((await r.text()).slice(0, 140));
+      if (!r.ok) throw new Error((await r.text()).slice(0, 260));
       if (info) info.h = { used: r.headers.get('X-Voice-Used') || '', fb: r.headers.get('X-Voice-Fallback') || '', cached: r.headers.get('X-Voice-Cached') || '' };
       return raw === 'speech' ? await r.arrayBuffer() : await r.json();
     } finally { clearTimeout(timer); S.requests.delete(controller); }
@@ -203,7 +203,9 @@
           if (parts[at].gap && !done) await new Promise((r) => { const tm = setTimeout(() => { endPiece = null; r(); }, parts[at].gap); endPiece = () => { clearTimeout(tm); r(); }; });
         }
         fin();
-      } catch (e) { if (!done) { if (o && o.fail) { o.fail(e); fin(); return; } hint('Smith\'s voice (edge-tts) did not answer' + (e && e.message ? ': ' + String(e.message).slice(0, 90) : '') + '. This is the browser voice for now.'); await speakBrowser(parts.slice(at).map((x) => x.text).join(' ')); fin(); } }
+      } catch (e) { if (!done) { if (o && o.fail) { o.fail(e); fin(); return; } const em = String((e && e.message) || '');
+          if (/not installed/i.test(em)) { if (!S.toldVoice) { S.toldVoice = true; hint(em.slice(0, 220)); } }       // say once what is missing and where to add it
+          else hint('Smith\'s voice did not answer' + (em ? ': ' + em.slice(0, 120) : '') + '. This is the browser voice for now.'); await speakBrowser(parts.slice(at).map((x) => x.text).join(' ')); fin(); } }
     });
   }
 
@@ -386,7 +388,7 @@
     const ctl = new AbortController(); S.requests.add(ctl); const timer = setTimeout(() => ctl.abort(), 70000);
     try {
       const r = await fetch('/api/voice/stream', { method: 'POST', signal: ctl.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-      if (!r.ok) throw new Error((await r.text()).slice(0, 140));
+      if (!r.ok) throw new Error((await r.text()).slice(0, 260));
       const rd = r.body.getReader(), dec = new TextDecoder(); let buf = '', result = null, n = 0, spoken = Promise.resolve();
       const line = (l) => {
         let j; try { j = JSON.parse(l); } catch (e) { return; }

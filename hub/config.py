@@ -24,7 +24,7 @@ PORT = int(os.getenv("HUB_PORT", "8081"))
 from . import locations as _loc  # noqa: E402
 
 TAILDROP_DIR = Path(os.getenv("TAILDROP_DIR") or _loc.get("inbox"))
-TAILSCALE_EXE = os.getenv("TAILSCALE_EXE", r"C:\Program Files\Tailscale\tailscale.exe")
+TAILSCALE_EXE = os.getenv("TAILSCALE_EXE") or str(_loc.get("tailscale_exe") or "")   # found on PATH on a Mac; the Windows default otherwise
 
 # PIN that unlocks the PC power menu (shutdown/restart/sleep/lock). Prompted each
 # time the power panel is opened. An empty PIN DISABLES THE GATE ENTIRELY — the

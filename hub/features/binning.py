@@ -69,11 +69,11 @@ _SCHEDULE_LEAD = re.compile(
 # What a person can switch Jev on for. Each is a kind of request the rules were unsure about.
 TYPES = {
     "unclear": ("Requests nothing else recognised", ("conversation",),
-                "Otherwise these go to the local chat model."),
-    "project_work": ("Looks like work on a project", ("mission_ask",), "A mission."),
-    "scheduled": ("Looks like something on a schedule", ("automation_ask",), "An automation."),
-    "research": ("Looks like a question to research", ("lookup_agent",), "A research agent."),
-    "apps": ("Looks like opening or using an app", ("launch_app", "app_task"), "PC control."),
+                "Without it: the chat engine you chose answers."),
+    "project_work": ("Looks like work on a project", ("mission_ask",), "Without it: a mission."),
+    "scheduled": ("Looks like something on a schedule", ("automation_ask",), "Without it: an automation."),
+    "research": ("Looks like a question to research", ("lookup_agent",), "Without it: a research agent."),
+    "apps": ("Looks like opening or using an app", ("launch_app", "app_task"), "Without it: PC control."),
 }
 
 
@@ -315,6 +315,7 @@ async def refine(decision: dict, text: str, post=None) -> dict:
     if os.environ.get("HUB_BIN_BACKEND", "rules").lower() == "local":
         backends.append("local")
     asked = []
+    state: "dict | None" = None
     for backend in backends:
         t0 = time.time()
         try:
@@ -330,7 +331,8 @@ async def refine(decision: dict, text: str, post=None) -> dict:
                     state = RT.state_for(text)               # R9a: the sentence, and the nearest ones you have settled with their right bin
                 except Exception:  # noqa: BLE001
                     state = {"utterance": text}
-                got = await DEC._decide_systemone(state, [q], settings()["local"]["model"], post)
+                temp = float(settings()["local"].get("temperature", 0.0) or 0.0)       # R8a: sent explicitly, so what is logged below is what tev ran with
+                got = await DEC._decide_systemone(state, [q], settings()["local"]["model"], post, options={"temperature": temp})
             else:
                 got = await DEC.decide({"utterance": text}, [q], backend=backend)
         except Exception as exc:
@@ -338,10 +340,21 @@ async def refine(decision: dict, text: str, post=None) -> dict:
             continue
         r = (got or [{}])[0]
         asked.append({"backend": backend, "answer": r.get("answer"), "p": round(float(r.get("p") or 0), 2),
-                      "ms": int((time.time() - t0) * 1000), "note": str(r.get("note") or "")[:80]})
+                      "ms": int((time.time() - t0) * 1000), "note": str(r.get("note") or "")[:80],
+                      # R8a: the settings this call ran with, so a replay with other settings can be compared fairly
+                      "sampling": {"model": settings()["local"]["model"] if backend == "systemone" else backend, "temperature": float(settings()["local"].get("temperature", 0.0) or 0.0) if backend == "systemone" else None,
+                                   "examples": len((state or {}).get("examples") or []) if backend == "systemone" else 0}})
         if r.get("answer") in BINS and float(r.get("p") or 0) >= 0.8:
             return {**decision, "bin": r["answer"], "confidence": round(float(r["p"]), 2), "by": backend, "asked": asked,
                     "why": f"{backend} chose it from a case the rules were unsure of (was {decision['bin']})"}
+    try:                                                     # APPLY mode only, after the gate and your yes: the Hub learner settles what the rules were unsure of
+        from ..yard import hub_learner as HL
+        hit = HL.apply_route(text)
+        if hit and hit[0] in BINS:
+            return {**decision, "bin": hit[0], "confidence": round(hit[1], 2), "by": "learner", "asked": asked,
+                    "why": f"the Hub learner chose it ({hit[1]:.0%} sure) from a case the rules were unsure of (was {decision['bin']})"}
+    except Exception:  # noqa: BLE001
+        pass
     return {**decision, "asked": asked} if asked else decision
 
 
@@ -383,6 +396,11 @@ def record(text: str, decision: dict, outcome: dict) -> None:
     _LAST["at"] = at
     _append({"at": at, "text": (text or "")[:300], **{k: decision.get(k) for k in
              ("bin", "confidence", "by", "why", "asked")}, "escalated": bool(asked), **outcome})
+    try:                                                     # the Hub learner writes down what it would have chosen (shadow); it decides nothing here
+        from ..yard import hub_learner as HL
+        HL.shadow_route(text or "", str(decision.get("bin") or ""))
+    except Exception:  # noqa: BLE001 - no learning layer, or no numpy: nothing to record
+        pass
 
 
 def record_outcome(action_id: str, ok: "bool | None", said: str = "") -> None:
@@ -481,6 +499,80 @@ async def api_save_settings(request: web.Request) -> web.Response:
     except Exception:
         b = {}
     return web.json_response(save_settings(b if isinstance(b, dict) else {}))
+
+
+# ── download the decision model (tev) from inside the Hub: Ollama's own /api/pull, so it works the same on Windows and macOS ──
+_PULL: dict = {"state": "idle", "model": "", "status": "", "done": 0, "total": 0, "error": ""}
+
+
+async def _pull(model: str) -> None:
+    import aiohttp
+    from . import missions as M
+    _PULL.update({"state": "running", "model": model, "status": "starting Ollama", "done": 0, "total": 0, "error": ""})
+    try:
+        if not await M._ensure_ollama():
+            raise RuntimeError("Ollama is not installed or would not start. Get it from https://ollama.com/download, then press DOWNLOAD again.")
+        _PULL["status"] = "asking Ollama for " + model
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_read=300)) as s:
+            async with s.post("http://127.0.0.1:11434/api/pull", json={"model": model, "stream": True}) as r:
+                if r.status != 200:
+                    raise RuntimeError(f"Ollama answered {r.status}: {(await r.text())[:160]}")
+                async for raw in r.content:
+                    if not raw.strip():
+                        continue
+                    j = json.loads(raw)
+                    if j.get("error"):
+                        raise RuntimeError(str(j["error"])[:200])
+                    _PULL["status"] = str(j.get("status") or "")
+                    if j.get("total"):
+                        _PULL.update({"total": int(j["total"]), "done": int(j.get("completed") or 0)})
+        _PULL.update({"state": "done", "status": "ready"})
+        from . import fast_chat as FC
+        FC._TAGS["at"] = 0.0                  # the new model is seen at once, not after the 60 s cache
+        logger.info("binning: pulled %s", model)
+    except Exception as exc:  # noqa: BLE001 - shown on the settings page
+        _PULL.update({"state": "failed", "error": str(exc)[:240]})
+        logger.warning("binning: pull of %s failed: %s", model, exc)
+
+
+@routes.get("/api/decisions/pull")
+async def api_pull_status(request: web.Request) -> web.Response:
+    return web.json_response(_PULL)
+
+
+# Chat models offered for download in Settings > Models (small first). Any model pulled in Ollama by hand works too.
+CHAT_SUGGESTIONS = ["gemma4:e2b", "gemma4:e4b"]
+VISION_SUGGESTIONS = ["moondream", "qwen2.5vl:3b"]          # for the optional screenshot check (KNOBS > Task confidence): smallest first
+
+
+@routes.post("/api/decisions/pull")
+async def api_pull(request: web.Request) -> web.Response:
+    """Download a model only when the person presses DOWNLOAD: the decision model (tev) or one of the suggested chat models.
+    Nothing else ever pulls one."""
+    import asyncio
+    try:
+        b = await request.json()
+    except Exception:
+        b = {}
+    want = str((b or {}).get("model") or settings()["local"]["model"])
+    if want not in [settings()["local"]["model"], *CHAT_SUGGESTIONS, *VISION_SUGGESTIONS]:
+        raise web.HTTPBadRequest(text="that model is not one the Hub offers to download")
+    if _PULL["state"] != "running":
+        asyncio.ensure_future(_pull(want))
+        await asyncio.sleep(0)
+    return web.json_response(_PULL)
+
+
+@routes.get("/api/models/local")
+async def api_local_models(request: web.Request) -> web.Response:
+    """Models Ollama has on this computer, which of them can chat, and what the Hub offers to download. Looks only."""
+    from . import chat_engine as CE, fast_chat as FC
+    from .. import decide as DEC
+    st = await DEC.systemone_status(model=settings()["local"]["model"])
+    names = await FC._installed() if st["ollama"] else []
+    return web.json_response({"ollama": st["ollama"], "version": st["version"], "installed": names,
+                              "chat_model": await CE.local_chat_model() if st["ollama"] else None,
+                              "suggested": CHAT_SUGGESTIONS, "pull": _PULL})
 
 
 @routes.post("/api/decisions/classify")

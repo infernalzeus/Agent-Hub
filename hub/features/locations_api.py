@@ -110,6 +110,20 @@ async def phone_https(request: web.Request) -> web.Response:
     return web.json_response(await asyncio.get_running_loop().run_in_executor(None, _tailscale_https))
 
 
+@routes.post("/api/phone-https")
+async def phone_https_on(request: web.Request) -> web.Response:
+    """Turn on Tailscale's private https for this Hub (`tailscale serve --bg <port>`), only when the person presses the button.
+    It is Tailscale's own setting on this computer, kept across restarts; `tailscale serve reset` turns it off."""
+    import subprocess
+    from ..config import TAILSCALE_EXE, PORT
+
+    def run():
+        r = subprocess.run([TAILSCALE_EXE, "serve", "--bg", str(PORT)], capture_output=True, text=True, timeout=40)
+        return r.returncode == 0, (r.stdout + r.stderr)[-400:]
+    ok, log = await asyncio.get_running_loop().run_in_executor(None, run)
+    return web.json_response({"ok": ok, "log": log, **(await asyncio.get_running_loop().run_in_executor(None, _tailscale_https))})
+
+
 @routes.get("/api/locations/known")
 async def known_folders(request: web.Request) -> web.Response:
     """Folders the Hub locates by itself, so nobody adds them as a project.

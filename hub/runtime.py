@@ -27,6 +27,24 @@ import subprocess
 import sys
 import threading
 
+def _trust_certificates() -> None:
+    """A Python with no certificate store of its own (python.org's macOS build before "Install Certificates") fails every https
+    download. When that is the case and certifi is installed, point Python at certifi's list. Changes nothing otherwise."""
+    if os.environ.get("SSL_CERT_FILE"):
+        return
+    try:
+        import ssl
+        paths = ssl.get_default_verify_paths()
+        if (paths.cafile and os.path.isfile(paths.cafile)) or (paths.openssl_cafile and os.path.isfile(paths.openssl_cafile)):
+            return
+        import certifi
+        os.environ["SSL_CERT_FILE"] = certifi.where()
+    except Exception:
+        pass
+
+
+_trust_certificates()
+
 FROZEN = bool(getattr(sys, "frozen", False))
 # Set by the installer's launcher. Also honoured from the environment so the
 # packaged behaviour can be exercised from source while testing a release.
@@ -109,6 +127,9 @@ def find_python() -> str | None:
     if not FROZEN:
         candidates.append(sys.executable)
     candidates.append(shutil.which("python") or "")
+    if os.name != "nt":                                    # macOS / Linux name it python3.13 or python3, never python.exe
+        candidates += [shutil.which("python3.13") or "", "/opt/homebrew/bin/python3.13", "/usr/local/bin/python3.13",
+                       "/Library/Frameworks/Python.framework/Versions/3.13/bin/python3.13", shutil.which("python3") or ""]
     launcher = shutil.which("py")
     if launcher:
         try:

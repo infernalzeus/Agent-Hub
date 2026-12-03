@@ -156,5 +156,25 @@ async def middleware(request: web.Request, handler):
              "or use an integration token for automation.")
 
 
+_OPTIONAL = {"numpy": "learning and screen tools", "PIL": "learning and screen tools", "AppKit": "PC control", "Quartz": "PC control",
+             "ApplicationServices": "PC control", "mcp": "PC control"}
+
+
+@web.middleware
+async def missing_tools(request: web.Request, handler):
+    """A page or panel that needs an optional package which is not installed says which one and where to add it, instead of a 500."""
+    try:
+        return await handler(request)
+    except ModuleNotFoundError as exc:
+        what = _OPTIONAL.get((exc.name or "").split(".")[0])
+        if not what:
+            raise
+        where = ("Settings > Tools > PC control > INSTALL" if what == "PC control"
+                 else "Settings > Tools > Learning and screen tools > INSTALL")
+        return web.json_response({"error": f"This needs the {what}, which are not installed yet. {where} adds them.",
+                                  "missing": exc.name, "install": "install-mcp" if what == "PC control" else "install-vision"}, status=503)
+
+
 def install(app: web.Application) -> None:
+    app.middlewares.append(missing_tools)
     app.middlewares.append(middleware)

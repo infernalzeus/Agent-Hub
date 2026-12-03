@@ -47,8 +47,9 @@ async def power_unlock(request: web.Request) -> web.Response:
 # Registered before /api/power/{action} so "settings" is not read as an action.
 @routes.get("/api/power/settings")
 async def power_settings_status(request: web.Request) -> web.Response:
-    """Whether a PIN is set — never the PIN itself."""
-    return web.json_response(PS.status())
+    """Whether a PIN is set — never the PIN itself — and whether this computer has the power menu at all (Windows only)."""
+    from .. import platforms as _PF
+    return web.json_response({**PS.status(), "power_available": _PF.supports("power")})
 
 
 @routes.post("/api/power/settings/set")
@@ -67,10 +68,19 @@ async def power_settings_remove(request: web.Request) -> web.Response:
                              status=200 if ok else 400)
 
 
+_PENDING: dict = {}          # a Mac's shutdown/restart waiting out its 30 seconds, so ABORT can end it
+
+
 @routes.post("/api/power/{action}")
 async def power_action(request: web.Request) -> web.Response:
     action = request.match_info["action"]
     cmd = _POWER_CMDS.get(action)
+    if PLAT.MACOS and action == "abort":
+        proc = _PENDING.pop("proc", None)
+        if proc and proc.poll() is None:
+            proc.terminate()
+            return web.json_response({"ok": True, "action": "abort", "detail": "Cancelled."})
+        return web.json_response({"ok": False, "action": "abort", "detail": "Nothing was pending."})
     if not cmd:
         raise web.HTTPNotFound()
 
@@ -78,6 +88,12 @@ async def power_action(request: web.Request) -> web.Response:
     if action in _POWER_NEEDS_PIN and not _pin_ok(data):
         raise web.HTTPForbidden(text="PIN required")
 
+    if PLAT.MACOS and action in ("shutdown", "restart"):           # the 30-second wait runs in the background; ABORT ends it
+        old = _PENDING.pop("proc", None)
+        if old and old.poll() is None:
+            old.terminate()
+        _PENDING["proc"] = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return web.json_response({"ok": True, "action": action, "detail": f"{action.capitalize()} in 30 seconds. ABORT cancels it."})
     # SetSuspendState blocks until the machine wakes — fire-and-forget.
     if action in ("sleep", "lock"):
         subprocess.Popen(cmd)

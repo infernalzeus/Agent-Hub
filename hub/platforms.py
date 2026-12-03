@@ -32,6 +32,8 @@ def _capabilities() -> set[str]:
     if WINDOWS:
         # shutdown.exe / rundll32 power actions, and a Windows MCP provider.
         caps |= {"power", "pc_control", "smb_share", "job_objects"}
+    if MACOS:
+        caps |= {"pc_control", "power"}   # the Hub's own macOS PC-control server (hub/mac_control/server.py); power via pmset / System Events
     return caps
 
 
@@ -43,10 +45,19 @@ def supports(capability: str) -> bool:
 
 
 # ── power ────────────────────────────────────────────────────────────────────
-# macOS and Linux can do these too, but each needs its own privilege story
-# (polkit, sudoers, osascript permissions) that has to be designed rather than
-# guessed at, so they stay unsupported until that work is done.
+# The same five actions on each system. macOS: no administrator password is needed: shutdown and restart are asked of
+# System Events (macOS asks once whether Terminal may control it) after the same 30-second window Windows gives, which
+# `abort` cancels; sleep is pmset; lock is the system's own Ctrl+Cmd+Q. Linux stays unsupported until its privilege story
+# (polkit) is designed.
+_MAC_LATER = "sleep 30 && osascript -e 'tell application \"System Events\" to {}'"
 _POWER_COMMANDS = {
+    "macos": {
+        "shutdown": ["/bin/sh", "-c", _MAC_LATER.format("shut down")],
+        "restart": ["/bin/sh", "-c", _MAC_LATER.format("restart")],
+        "abort": [],                                                  # handled in power.py: ends the pending 30-second wait
+        "sleep": ["pmset", "sleepnow"],
+        "lock": ["osascript", "-e", 'tell application "System Events" to keystroke "q" using {control down, command down}'],
+    },
     "windows": {
         "shutdown": ["shutdown", "/s", "/t", "30"],
         "restart": ["shutdown", "/r", "/t", "30"],
@@ -58,7 +69,11 @@ _POWER_COMMANDS = {
 
 
 def power_commands() -> dict[str, list[str]]:
-    return dict(_POWER_COMMANDS["windows"]) if WINDOWS else {}
+    if WINDOWS:
+        return dict(_POWER_COMMANDS["windows"])
+    if MACOS:
+        return dict(_POWER_COMMANDS["macos"])
+    return {}
 
 
 def tailscale_exe() -> str:

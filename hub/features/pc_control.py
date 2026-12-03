@@ -386,6 +386,21 @@ async def start_app_names(force: bool = False) -> "list[str]":
     now = time.time()
     if not force and _START_APPS["names"] and now - _START_APPS["at"] < _START_TTL:
         return _START_APPS["names"]
+    if sys.platform == "darwin":                                   # a Mac: the .app bundles in the usual Applications folders
+        names = []
+        for root in (Path("/Applications"), Path("/System/Applications"), Path("/System/Applications/Utilities"),
+                     Path("/Applications/Utilities"), Path.home() / "Applications"):
+            try:
+                names += [p.stem for p in root.glob("*.app")]
+            except OSError:
+                pass
+        seen, clean = set(), []
+        for n in sorted(names, key=str.casefold):
+            if n.casefold() not in seen and not _JUNK_NAME.search(n):
+                seen.add(n.casefold())
+                clean.append(n)
+        _START_APPS.update(at=now, names=clean)
+        return clean
     if os.name != "nt":
         return []
     cmd = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
@@ -596,7 +611,7 @@ async def _fast_open(name: str) -> "dict | None":
     """Open an app the way a person's click does, without the 14 s the Windows tool took for Apple Music: if its window is already open, bring it forward (instant); else start it by its
     Start-menu id and wait on the window itself (so the wait is the app's own start-up, not ours). Returns what was done, or None when this cannot be done (not Windows, id unknown,
     window never came up) and the old way should run."""
-    if sys.platform != "win32":
+    if sys.platform not in ("win32", "darwin"):
         return None
     from . import window_mirror as WM
 
@@ -610,6 +625,8 @@ async def _fast_open(name: str) -> "dict | None":
     if w:
         await asyncio.to_thread(WM.focus, int(w["id"]))
         return {"how": "its window was already open: brought it forward", "ms": int((time.time() - t0) * 1000), "id": ""}
+    if sys.platform == "darwin":
+        return None                                                   # not open yet: PC control's App tool opens it from Applications
     sid = await asyncio.to_thread(_start_id, name)
     if not sid:
         return None
@@ -698,18 +715,18 @@ async def launch_app(app: str, request: str, then: str = "", fresh: bool = False
     low = text.lower()
     if "not found" in low or "could not" in low or "failed" in low:
         _record_run(request, route, "failed", text)
-        return {"ok": False, "say": f"I tried to open {target}, but Windows said: {text[:140]}"}
+        return {"ok": False, "say": f"I tried to open {target}, but {'macOS' if sys.platform == 'darwin' else 'Windows'} said: {text[:140]}"}
     verified = low.rstrip(". ").endswith("launched") or await _window_for(target)
     if not verified:
         _record_run(request, route, "unverified", text or "no window seen")
-        return {"ok": False, "say": f"I asked Windows to open {target}, but I can't see its window, "
+        return {"ok": False, "say": f"I asked {'macOS' if sys.platform == 'darwin' else 'Windows'} to open {target}, but I can't see its window, "
                                     f"so I haven't counted that as done."}
 
     routine = _remember_launch(key, True)
     _record_run(request, route, "done", f"{target} launched.", level="api")
     tag = {"id": routine["id"], "status": routine["status"], "successes": routine["successes"], "tag": "ROUTINE"}
     said = f"Opened {target}." if not corrected else f"Opened {target} — I heard “{heard}”."
-    how = fast["how"] if fast else "by the Windows tool (windows.App launch)"
+    how = fast["how"] if fast else ("by the Mac PC-control tool (App launch)" if sys.platform == "darwin" else "by the Windows tool (windows.App launch)")
     open_ms = int((time.time() - t0) * 1000)                       # the opening alone: the rest of the sentence is timed by what it does
     if then:
         got = await after(key, then, request, fresh=fresh)
@@ -1010,8 +1027,12 @@ async def _bring_forward(app: str) -> dict:
     """Make the app's own window the one in front, as far as Windows allows, and say what happened. Every read of a window depends on this: the Windows tool reads the window in front, and
     a window that is behind, minimised, on a locked screen or refused the front reads as EMPTY. Never raises."""
     diag = {"app": app, "window": None, "minimised": None, "foreground": None, "locked": None}
-    if sys.platform != "win32":
+    if sys.platform not in ("win32", "darwin"):
         return diag
+    if sys.platform == "darwin":
+        from . import screen_mac as _SM
+        if not _SM.available():
+            return diag                                            # PC control not installed: nothing to bring forward with
     try:
         from . import window_mirror as WM
         diag["locked"] = await asyncio.to_thread(WM.desktop_locked)
@@ -1101,6 +1122,10 @@ def _match(elements: list[dict], target: dict) -> dict | None:
     Exact window+control+name first; then the same control+name in any window,
     because a document title changes far more often than a button's label.
     """
+    if target.get("ordinal") is not None and target.get("app") is not None:
+        items = content_items([{**e, "clickable": e.get("action") == "click"} for e in elements], target["app"])
+        n = int(target["ordinal"])
+        return items[n] if len(items) > n else None
     name, control = target.get("name", ""), (target.get("control") or "").lower()
     window = target.get("window", "")
     if target.get("path"):                 # same name AND the same group: the playlist's Play, not the player bar's
@@ -1212,6 +1237,7 @@ async def replay_ui_routine(routine: dict, request: str = "", record: bool = Tru
             from . import run_record as RR
             stored = json.loads(routine.get("signature_json") or "{}")
             rec = RR.Recorder("replay", _goal_of(routine), _app_of(routine), routine=routine["id"], window=stored.get("window", ""))
+            await rec.start()
         except Exception as exc:  # noqa: BLE001
             logger.info("pc_control: no replay record: %s", exc)
     t0 = time.time()
@@ -1394,6 +1420,18 @@ def _remember_outcome(routine_id: str, success: bool) -> dict:
         return dict(db.execute("SELECT * FROM pc_routines WHERE id=?", (routine_id,)).fetchone())
 
 
+SIMILAR_OFFER = 0.72                 # how alike two requests must read before a trusted routine is offered for the other one
+
+
+@routes.get("/api/pc/routines/similar")
+async def api_routines_similar(request: web.Request) -> web.Response:
+    """Find a saved routine by what it does: ?q=the request&app=optional."""
+    q = request.query.get("q", "").strip()
+    if not q:
+        return web.json_response({"routines": []})
+    return web.json_response({"routines": similar_routines(q, request.query.get("app", ""), 8)})
+
+
 @routes.get("/api/pc/routines")
 async def api_routines(request: web.Request) -> web.Response:
     with _db() as db:
@@ -1510,12 +1548,15 @@ def launch_command(routine: dict) -> dict:
         args = {}
     if routine.get("tool") == "Uri":
         uri = (json.loads(routine.get("signature_json") or "{}") or {}).get("uri") or ""
-        return {"tool": "Uri", "args": {"uri": uri}, "text": f"open the address {uri or '(registered by the app)'} through Windows", "source": "an address Windows has registered for the app"}
+        return {"tool": "Uri", "args": {"uri": uri}, "text": f"open the address {uri or '(registered by the app)'} through the system", "source": "an address the system has registered for the app"}
     name = args.get("name") or ""
     try:
         sid = json.loads(_start_ids_file().read_text(encoding="utf-8")).get(_norm(name), "")
     except (OSError, ValueError):
         sid = ""
+    if sys.platform == "darwin":
+        return {"tool": "App", "args": args, "text": f"if {name} is open, bring it forward; otherwise open it from Applications and wait for it (PC control: App {json.dumps(args)})",
+                "source": f"the app “{name}” in Applications, remembered from {routine.get('successes', 0)} earlier successful opens"}
     first = (f"if its window is open, bring it forward; otherwise start it by its Start-menu id {sid}" if sid else "if its window is open, bring it forward; otherwise look up its Start-menu id (Get-StartApps) and start it by that")
     return {"tool": "App", "args": args, "text": f"{first}, then wait for its window. If that is not possible: windows.App {json.dumps(args)}",
             "source": f"the Start-menu entry “{name}”, remembered from {routine.get('successes', 0)} earlier successful opens"}
@@ -1532,6 +1573,7 @@ async def replay_launch_routine(routine: dict, request: str = "") -> dict:
     if not name and ":" in (routine.get("intent") or ""):
         name = routine["intent"].split(":", 1)[1].split(":")[0]
     rec = RR.Recorder("replay", routine.get("title") or name, name, routine=routine["id"], window=name)
+    await rec.start()
     t0 = time.time()
     g0 = stop_gen()
     got = await (open_address(name, request or "replay") if routine["tool"] == "Uri" else launch_app(name, request or "replay"))
@@ -2012,6 +2054,51 @@ def _descendants(nodes: "list[dict]", i: int) -> "list[dict]":
     return out
 
 
+_ORDINAL = re.compile(r"\b(first|1st|top|second|2nd|third|3rd|fourth|4th|fifth|5th)\s+(?:one\b|(video|result|song|track|item|link|entry|clip|playlist|album|episode)s?\b)", re.I)
+_ORDINAL_N = {"first": 0, "1st": 0, "top": 0, "second": 1, "2nd": 1, "third": 2, "3rd": 2, "fourth": 3, "4th": 3, "fifth": 4, "5th": 4}
+_CHROME_WORDS = re.compile(r"^(?:home|shorts|subscriptions|library|history|search|filters?|settings|sign in|menu|more|back|forward|reload|"
+                           r"close|minimi[sz]e|maximi[sz]e|share|save|like|dislike|all|news|videos|images|maps|youtube home|guide|skip navigation)$", re.I)
+
+
+def ordinal_from(then: str) -> "int | None":
+    m = _ORDINAL.search(then or "")
+    return _ORDINAL_N[m.group(1).casefold()] if m else None
+
+
+def content_items(nodes: "list[dict]", app: str = "") -> "list[dict]":
+    """The page's own content, in reading order: links and list items with a real title (not the app's buttons and menus).
+    What "the first video" or "the second result" counts through."""
+    appl = canonical_app_name(app)
+    out = []
+    for n in nodes:
+        if "x" not in n or not n.get("clickable") or n["control"] not in ("hyperlink", "list item", "data item", "button"):
+            continue
+        if appl and appl not in (n.get("window") or "").casefold():
+            continue
+        name = (n.get("name") or "").strip()
+        if len(name) < 12 or _CHROME_WORDS.match(name) or never_press(name):
+            continue
+        out.append(n)
+    out.sort(key=lambda n: (round(n["y"] / 24), n["x"]))            # rows first, then left to right
+    seen, uniq = set(), []
+    for n in out:                                                     # a thumbnail and its title often link to the same thing
+        if n["name"] not in seen:
+            seen.add(n["name"])
+            uniq.append(n)
+    return uniq
+
+
+def ordinal_target(nodes: "list[dict]", then: str, app: str = "") -> dict:
+    """"Play the first video": the Nth content item on the page, whatever it is called today. A routine keeps the position, not the title."""
+    n = ordinal_from(then)
+    if n is None or not nodes:
+        return {}
+    items = content_items(nodes, app)
+    if len(items) <= n:
+        return {}
+    return {"target": {**items[n], "ordinal": n}, "via": "ordinal"}
+
+
 def locate(nodes: "list[dict]", then: str, app: str = "") -> dict:
     """Work out what on screen a follow-on request meant, and what to press.
 
@@ -2024,6 +2111,9 @@ def locate(nodes: "list[dict]", then: str, app: str = "") -> dict:
     Returns {"target": node} when there is one answer, {"choices": [...]} when
     the screen genuinely offers more than one, or {} when nothing matched.
     """
+    pick = ordinal_target(nodes, then, app)
+    if pick:
+        return pick
     want = target_words(then)
     if not want or not nodes:
         return {}
@@ -2131,6 +2221,43 @@ def routine_for_do(app: str, then: str) -> "dict | None":
     return best
 
 
+def _trigrams(text: str) -> "dict[str, float]":
+    t = "  " + " ".join(re.findall(r"[a-z0-9']+", (text or "").casefold())) + "  "
+    out: "dict[str, float]" = {}
+    for i in range(len(t) - 2):
+        out[t[i:i + 3]] = out.get(t[i:i + 3], 0.0) + 1.0
+    return out
+
+
+def _cos(a: dict, b: dict) -> float:
+    num = sum(v * b.get(k, 0.0) for k, v in a.items())
+    den = (sum(v * v for v in a.values()) * sum(v * v for v in b.values())) ** 0.5
+    return num / den if den else 0.0
+
+
+def similar_routines(then: str, app: str = "", k: int = 5, trusted_only: bool = False) -> "list[dict]":
+    """Voyager's skill library is searched by what a skill does, not by its exact name. The saved routines whose request reads most like
+    this one (letter-triples of the words, cosine), in the same app when one is given, best first: [{id, title, goal, app, status, score}].
+    A play request only matches play routines and an open request only open ones, as with the exact key."""
+    want = _trigrams(then)
+    play = bool(re.match(r"^\s*(?:play|resume|shuffle|put on)\b", then or "", re.I))
+    appl = canonical_app_name(app) if app else ""
+    with _db() as db:
+        rows = [dict(r) for r in db.execute("SELECT id,intent,title,status,successes FROM pc_routines WHERE status!='disabled' AND intent LIKE 'do:%'")]
+    out = []
+    for r in rows:
+        parts = r["intent"].split(":")
+        r_app = parts[1] if len(parts) > 1 else ""
+        if appl and r_app != appl:
+            continue
+        if (":play:" in r["intent"]) != play or (trusted_only and r["status"] != "trusted"):
+            continue
+        goal = r["title"].split(": ", 1)[1] if ": " in r["title"] else r["title"]
+        out.append({"id": r["id"], "title": r["title"], "goal": goal, "app": r_app, "status": r["status"], "score": round(_cos(want, _trigrams(goal)), 3)})
+    out.sort(key=lambda d: (-d["score"], d["status"] != "trusted"))
+    return out[:k]
+
+
 def _ask(say: str, action: str, args: dict, label: str, detail: str = "") -> dict:
     """An answer that ends in a question the caller can say yes to.
 
@@ -2216,7 +2343,10 @@ async def _evidence(way: str, goal: str, app: str, ok: bool, t0: float, before: 
     try:
         from ..yard import evidence as EV
         if EV.enabled():
-            EV.record(way, goal, display_app_name(app), ok, markers, time.time() - t0, routine, before, await EV.snap())
+            after = await EV.snap()
+            rid = EV.record(way, goal, display_app_name(app), ok, markers, time.time() - t0, routine, before, after)
+            if rid and after:
+                asyncio.create_task(EV.vision_check(rid, goal, display_app_name(app), after))     # optional, off by default: a local vision model's yes or no on the after picture
     except Exception:  # noqa: BLE001
         pass
 
@@ -2226,6 +2356,11 @@ def _learn(chosen: str, ok: bool, t0: float, app: str) -> None:
     try:
         from . import learning as LRN
         LRN.note("rung", canonical_app_name(app), chosen, ["replay", "agent"], ok, (time.time() - t0) * 1000, p=1.0, ctx={"app": canonical_app_name(app)})       # the order is fixed in code, so the chance of this choice was 1
+    except Exception:  # noqa: BLE001
+        pass
+    try:                                                          # the Hub learner writes down which way it would have chosen (shadow); it decides nothing here
+        from ..yard import hub_learner as HL
+        HL.shadow_head("rung", canonical_app_name(app), chosen)
     except Exception:  # noqa: BLE001
         pass
 
@@ -2288,6 +2423,17 @@ async def after(app: str, then: str, request: str, tree=None, fresh: bool = Fals
         if got.get("route") != "fall-through":
             return {"ok": False, "say": f"Opened {name}. {got.get('say') or 'The rest did not run.'}"}
         # "Recorded on a different screen": nothing was pressed, so look at this screen afresh below.
+
+    if not taught and not fresh and tree is None:
+        # Voyager: nothing saved under these words, but a trusted routine may do the same job in other words. It is offered, never run unasked.
+        try:
+            near = similar_routines(then, app, 1, trusted_only=True)
+            if near and near[0]["score"] >= SIMILAR_OFFER and near[0]["goal"].casefold() != (then or "").casefold():
+                g = near[0]["goal"]
+                return _ask(f"I have a trusted routine for {name} that reads like this: “{g}”. Shall I run it?", "desktop_task", {"app": app, "goal": g},
+                            f"Run “{g[:40]}”", detail=f"matched by meaning, score {near[0]['score']:.2f}; say no and ask again with “try again” to have the agent do it afresh")
+        except Exception:  # noqa: BLE001
+            pass
 
     # Nothing taught for this. A model that can see the app's controls does it step by step, and the outcome is
     # checked (for music: Windows says it is playing). This used to stop at "Press X?" or "Record it?" for every ask.
@@ -2557,6 +2703,8 @@ async def do_on_screen(app: str, then: str, request: str, target: dict, tree=Non
                            "label": f"Record how to {then}"}}
 
     ident = {"name": t["name"], "control": t["control"], "window": t["window"]}
+    if t.get("ordinal") is not None:              # "the first video": replay counts to the same position, whatever it is called then
+        ident.update(ordinal=int(t["ordinal"]), app=app)
     flat = flatten(nodes)
     saved = save_ui_routine(do_intent(app, then), f"{name}: {then}".strip(),
                             t["window"], [{"tool": "Click",

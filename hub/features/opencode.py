@@ -47,7 +47,22 @@ from . import llm_keys as LLMK
 
 # ── constants ──────────────────────────────────────────────────────────────
 OPENCODE_ROOT = Path(LOC.get("opencode_home"))
-OPENCODE_EXE = str(OPENCODE_ROOT / "node_modules" / "opencode-ai" / "bin" / "opencode.exe")
+def _find_opencode() -> str:
+    """Where OpenCode is on this machine. The Hub's own copy (inside OPENCODE_ROOT) wins; then one the person installed
+    themselves on PATH. When there is none, the path the Hub's own installer will put it at, so a later check finds it."""
+    if os.name == "nt":
+        own = [OPENCODE_ROOT / "node_modules" / "opencode-ai" / "bin" / "opencode.exe", OPENCODE_ROOT / "bin" / "opencode.exe"]
+    else:                                                  # macOS / Linux: no .exe
+        own = [OPENCODE_ROOT / "bin" / "opencode", OPENCODE_ROOT / "node_modules" / ".bin" / "opencode"]
+    for c in own:
+        if c.is_file():
+            return str(c)
+    import shutil as _sh
+    from .. import cli_tools as _CT
+    return _CT.find("opencode") or str(own[0])
+
+
+OPENCODE_EXE = _find_opencode()
 OPENCODE_CONFIG = str(OPENCODE_ROOT / "opencode.json")
 
 # git worktrees live here — outside `git repositories\` so a worktree is never

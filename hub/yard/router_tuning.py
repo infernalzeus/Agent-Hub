@@ -47,6 +47,10 @@ def state_for(text: str) -> dict:
     ex = nearest(text)
     if ex:
         st["examples"] = [{"sentence": e["sentence"], "bin": e["bin"]} for e in ex]
+    from . import lessons as LS
+    rules = LS.for_tev()                         # ExpeL: rules of thumb from your corrections, only when switched on (KNOBS > Router yardstick)
+    if rules:
+        st["rules_of_thumb"] = rules
     return st
 
 
@@ -58,21 +62,27 @@ async def replay(post=None, temperatures: "tuple" = (0.0, 0.3, 0.7), shots: "tup
     q = DEC.q_choice("bin", "Which kind of request is this?", list(BIN.BINS), BIN._BIN_DESC)
     model = BIN.settings()["local"]["model"]
     out, calls = [], 0
+    from . import lessons as LS
+    rules = [d["text"] for d in LS.lessons(6)]          # ExpeL: each setting is also tried with the rules of thumb, when there are any
     for t in temperatures:
-        for k in shots:
+        for k, use_rules in [(k, u) for k in shots for u in ((False, True) if rules else (False,))]:
             right = asked = 0
             for r in rows:
                 st = {"utterance": r["text"]}
                 ex = nearest(r["text"], k, rows) if k else []
                 if ex:
                     st["examples"] = [{"sentence": e["sentence"], "bin": e["bin"]} for e in ex]
+                if use_rules:
+                    st["rules_of_thumb"] = rules
                 got = await DEC._decide_systemone(st, [q], model, post, options={"temperature": t})
                 calls += 1
                 a = (got or [{}])[0].get("answer")
                 asked += a is not None
                 right += a == r["label"]
-            out.append({"temperature": t, "examples": k, "sentences": len(rows), "answered": asked, "right": right, "rate": round(right / len(rows), 3) if rows else None})
-    return {"model": model, "calls": calls, "rows": out, "note": "a temperature the endpoint ignores gives the same row each time" if len({(r["answered"], r["right"]) for r in out if r["examples"] == 0}) == 1 and len(temperatures) > 1 else ""}
+            out.append({"temperature": t, "examples": k, "rules_of_thumb": use_rules, "sentences": len(rows), "answered": asked, "right": right, "rate": round(right / len(rows), 3) if rows else None})
+    return {"model": model, "calls": calls, "rows": out,
+            "rules_note": "the rules of thumb are drawn from the same graded sentences being replayed, so their rows are optimistic" if rules else "",
+            "note": "a temperature the endpoint ignores gives the same row each time" if len({(r["answered"], r["right"]) for r in out if r["examples"] == 0}) == 1 and len(temperatures) > 1 else ""}
 
 
 def cutoffs(pairs: "list[tuple[float, bool]]", cost_wrong: float = 5.0, cost_ask: float = 1.0) -> dict:

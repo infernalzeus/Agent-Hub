@@ -89,5 +89,5 @@ def test_the_agent_loop_takes_a_picture_and_the_press_time_per_step(store, monke
     async def decide(system, user):
         return next(answers)
     got = asyncio.run(DA.attempt("open home", "apple music", decide, tree=tree, click=click, type_=click, key=click, media=lambda: asyncio.sleep(0, []), settle=0, shot=shot, rid="abc123", shadow=False))
-    assert asked == [("abc123", 0)]
+    assert asked == [("abc123", -1), ("abc123", 0)]                              # the window before the first step, then after each press
     assert got["trace"][0]["shot"] == "000.jpg" and "press_ms" in got["trace"][0] and got["trace"][0]["press"] == 0

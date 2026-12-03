@@ -71,21 +71,28 @@
 <clipPath id="viktor-chest-links">
  <path d="M210 784H260L600 899H655L993 784H1044V856L680 965H566L210 856Z"/>
 </clipPath>
-</defs>
+<linearGradient id="pulse-edge-fade" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="1254" y2="0">
+      <stop stop-color="black"/><stop offset=".092" stop-color="black"/>
+      <stop offset=".206" stop-color="white"/><stop offset=".94" stop-color="white"/>
+      <stop offset=".99" stop-color="black"/>
+    </linearGradient>
+    <mask id="pulse-edge-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="1254" height="1254">
+      <rect width="1254" height="1254" fill="url(#pulse-edge-fade)"/>
+    </mask></defs>
 <use href="#viktor-rest-portrait" filter="url(#viktor-cyan-rest)"/>
-<g class="viktor-pulse" mask="url(#viktor-shaded-bust)">
+<g mask="url(#pulse-edge-mask)"><g class="viktor-pulse" mask="url(#viktor-shaded-bust)">
  <use href="#viktor-portrait"/>
-</g>
-<g class="viktor-pulse" clip-path="url(#viktor-chest-links)">
+</g></g>
+<g mask="url(#pulse-edge-mask)"><g class="viktor-pulse" clip-path="url(#viktor-chest-links)">
  <use href="#viktor-rest-portrait" filter="url(#viktor-metal-pulse)"/>
-</g>
+</g></g>
 
-<g class="viktor-pulse" mask="url(#viktor-gold-only)">
+<g mask="url(#pulse-edge-mask)"><g class="viktor-pulse" mask="url(#viktor-gold-only)">
  <rect class="viktor-gold-sweep" x="0" y="0" width="1254" height="280" fill="url(#viktor-gold-glint)"/>
-</g>
-<g class="viktor-pulse" clip-path="url(#viktor-cape)">
+</g></g>
+<g mask="url(#pulse-edge-mask)"><g class="viktor-pulse" clip-path="url(#viktor-cape)">
  <use href="#viktor-portrait" filter="url(#viktor-cape-green)" opacity=".44"/>
-</g>
+</g></g>
 <use href="#viktor-portrait" clip-path="url(#viktor-eye-core)"/>
 <g class="viktor-pulse" fill="#7bffbb">
  <use href="#viktor-eyes" fill="#00e676" stroke="#00e676" stroke-width="7" filter="url(#viktor-bloom)"/>
